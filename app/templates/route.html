@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from '_ui.html' import arrow, csrf, heading %}
+{% from '_ui.html' import arrow, copy_url, csrf, heading, test_link %}
 {% set route_title = 'Изменить маршрут' if route.id else 'Новый маршрут' %}
 {% block title %}{{ route_title }}{% endblock %}
 {% block content %}
@@ -7,13 +7,36 @@
 {{ heading(route_title, 'Изменения применяются к новым запросам после сохранения.') }}
 
 <section class="panel form-panel" aria-label="Маршрут вебхука">
+  {% if test_error %}<p class="field-error" role="alert">{{ test_error }}</p>{% endif %}
   <form class="form-stack" method="post" action="{{ '/admin/settings/routes/' ~ route.id if route.id else '/admin/settings/routes/new' }}">
     {{ csrf(csrf_token) }}
+    {# Make Enter submit the save action even with an earlier visible submit button. #}
+    <button type="submit" hidden>Сохранить маршрут</button>
     <div class="field">
       <label for="path">Публичный путь</label>
-      <input class="mono-input" id="path" name="path" value="{{ route.path }}" placeholder="Например, /payments" maxlength="1024" required{% if error_field == 'path' %} aria-invalid="true" aria-describedby="path-error{% if prefix %} path-help{% endif %}"{% elif prefix %} aria-describedby="path-help"{% endif %}>
+      <div class="path-input-row">
+        <input class="mono-input" id="path" name="path" value="{{ route.path }}" placeholder="Например, /payments" maxlength="1024"{% if route.id %} required{% endif %} aria-describedby="{% if error_field == 'path' %}path-error {% endif %}path-help"{% if error_field == 'path' %} aria-invalid="true"{% endif %}>
+        <button class="button" type="submit" name="action" value="generate" formnovalidate>Сгенерировать путь</button>
+      </div>
       {% if error_field == 'path' %}<p class="field-error" id="path-error" role="alert">{{ error }}</p>{% endif %}
-      {% if prefix %}<p class="field-hint" id="path-help">Сервис добавит к введённому пути префикс из конфигурации.</p>{% endif %}
+      {% if generated %}<p class="field-hint" role="status">Новый путь подставлен. Примените его сохранением маршрута.</p>{% endif %}
+      <p class="field-hint" id="path-help">
+        {% if route.id %}Если сменить путь, обновите адрес у отправителя вебхука.
+        {% else %}Оставьте поле пустым, чтобы создать случайный путь при сохранении.{% endif %}
+        {% if prefix %}Сервис добавит к пути префикс из конфигурации.{% endif %}
+      </p>
+    </div>
+    <div class="field" data-public-url-preview data-origin="{{ public_origin }}" data-prefix="{{ prefix }}"
+         data-path-pattern="{{ public_path_pattern }}" data-reserved-paths="{{ reserved_paths }}"{% if not public_url %} hidden{% endif %}>
+      <label for="public_url">Публичный URL</label>
+      <div class="preview-actions">
+        {{ copy_url(public_url) }}
+        {{ test_link(route.id, route.enabled) }}
+      </div>
+      <p class="field-hint">
+        {% if route.id and route.enabled %}Для теста используется сохранённый целевой URL.
+        {% else %}Для теста сохраните и включите маршрут.{% endif %}
+      </p>
     </div>
     <div class="field">
       <label for="target_url">Целевой URL</label>
@@ -45,3 +68,5 @@
 </section>
 {% endif %}
 {% endblock %}
+
+{% block scripts %}<script src="/static/copy-url.js" defer></script>{% endblock %}

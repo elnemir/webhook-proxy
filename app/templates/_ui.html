@@ -56,3 +56,22 @@
   {% endif %}
 </section>
 {%- endmacro %}
+
+
+{% macro copy_url(url, route_path='') -%}
+<div class="copy-url" data-copy-url{% if route_path %} data-compact{% endif %}>
+  <div class="copy-controls">
+    <input class="mono-input" type="text" readonly data-url value="{{ url }}"{% if route_path %} aria-label="Публичный URL {{ route_path }}"{% else %} id="public_url"{% endif %}>
+    <button class="button" type="button" data-copy hidden{% if route_path %} aria-label="Копировать URL {{ route_path }}"{% endif %}>Копировать URL</button>
+  </div>
+  <span class="copy-feedback" role="status" data-copy-feedback></span>
+</div>
+{%- endmacro %}
+
+{% macro test_link(route_id, enabled, route_path='') -%}
+{% if route_id and enabled %}
+  <a class="button" href="/admin/settings/routes/{{ route_id }}/test"{% if route_path %} aria-label="Тестовый запрос {{ route_path }}"{% endif %}>Тестовый запрос</a>
+{% else %}
+  <button class="button" type="button" disabled{% if route_path %} aria-label="Тестовый запрос {{ route_path }}"{% endif %}>Тестовый запрос</button>
+{% endif %}
+{%- endmacro %}

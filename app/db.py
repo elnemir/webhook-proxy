@@ -15,6 +15,7 @@ class Database:
         connection = sqlite3.connect(self.path)
         connection.row_factory = sqlite3.Row
         try:
+            connection.execute("PRAGMA foreign_keys=ON")
             with connection:
                 yield connection
         finally:
@@ -41,12 +42,17 @@ class Database:
                     response_truncated INTEGER NOT NULL,
                     duration_ms REAL NOT NULL,
                     target_url TEXT NOT NULL,
-                    error TEXT
+                    error TEXT,
+                    is_test INTEGER NOT NULL DEFAULT 0 CHECK (is_test IN (0, 1))
                 )"""
             )
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(history)")}
             if "forwarded_headers" not in columns:
                 connection.execute("ALTER TABLE history ADD COLUMN forwarded_headers TEXT")
+            if "is_test" not in columns:
+                connection.execute(
+                    "ALTER TABLE history ADD COLUMN is_test INTEGER NOT NULL DEFAULT 0 CHECK (is_test IN (0, 1))"
+                )
             connection.execute("CREATE INDEX IF NOT EXISTS idx_history_timestamp ON history(timestamp DESC)")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_history_method ON history(method)")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_history_status ON history(response_status)")
@@ -57,6 +63,15 @@ class Database:
                     path TEXT NOT NULL UNIQUE,
                     target_url TEXT NOT NULL,
                     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+                )"""
+            )
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS route_test_templates (
+                    route_id INTEGER PRIMARY KEY REFERENCES webhook_routes(id) ON DELETE CASCADE,
+                    method TEXT NOT NULL,
+                    headers TEXT NOT NULL,
+                    body_mode TEXT NOT NULL CHECK (body_mode IN ('text', 'base64')),
+                    body TEXT NOT NULL
                 )"""
             )
             self._prune(connection)
@@ -85,9 +100,12 @@ class Database:
         }
 
     def resolve_target(self, path, default):
+        return self.resolve_route(path, default)["target_url"]
+
+    def resolve_route(self, path, default):
         with self.conn() as connection:
             row = connection.execute(
-                """SELECT CASE
+                """SELECT r.id AS route_id, CASE
                     WHEN r.id IS NOT NULL THEN CASE WHEN r.enabled = 1 THEN r.target_url END
                     WHEN (SELECT value FROM settings WHERE key = 'fallback_enabled') = '0' THEN NULL
                     ELSE COALESCE((SELECT value FROM settings WHERE key = 'target_url'), ?)
@@ -95,7 +113,7 @@ class Database:
                 FROM (SELECT 1) LEFT JOIN webhook_routes AS r ON r.path = ?""",
                 (default, path),
             ).fetchone()
-            return row["target_url"]
+            return row
 
     def set_target(self, url, fallback_enabled=None):
         values = [("target_url", url)]
@@ -132,6 +150,24 @@ class Database:
                 "DELETE FROM webhook_routes WHERE id = ?", (route_id,),
             ).rowcount == 1
 
+    def test_template(self, route_id):
+        with self.conn() as connection:
+            row = connection.execute(
+                "SELECT method, headers, body_mode, body FROM route_test_templates WHERE route_id = ?",
+                (route_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def save_test_template(self, route_id, fields):
+        with self.conn() as connection:
+            return connection.execute(
+                """INSERT INTO route_test_templates (route_id, method, headers, body_mode, body)
+                SELECT id, ?, ?, ?, ? FROM webhook_routes WHERE id = ?
+                ON CONFLICT(route_id) DO UPDATE SET method = excluded.method, headers = excluded.headers,
+                    body_mode = excluded.body_mode, body = excluded.body""",
+                (fields["method"], fields["headers"], fields["body_mode"], fields["body"], route_id),
+            ).rowcount == 1
+
     def add(self, **values):
         columns = ", ".join(values)
         placeholders = ", ".join("?" for _ in values)
@@ -143,7 +179,7 @@ class Database:
             return cursor.lastrowid
 
     def list(self, method=None, status=None, path=None, limit=100):
-        query = "SELECT id, timestamp, method, path, query, response_status, duration_ms FROM history WHERE 1=1"
+        query = "SELECT id, timestamp, method, path, query, response_status, duration_ms, is_test FROM history WHERE 1=1"
         parameters = []
         if method:
             query += " AND method=?"

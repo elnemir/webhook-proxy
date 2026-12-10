@@ -1,5 +1,19 @@
 # Session State
 
+[Сессия о шаблонах тестовых запросов](sessions/2026-12-10-route-test-templates.md)
+
+[Актуальная сессия о повторе запроса из истории](sessions/2026-12-10-replay-webhook-from-history.md)
+
+[Актуальная сессия о настройке тестового запроса](sessions/2026-12-10-custom-webhook-test-payload.md)
+
+[Актуальная сессия о тестовой доставке](sessions/2026-12-10-webhook-test-delivery.md)
+
+[Актуальная сессия о копировании публичного URL](sessions/2026-12-10-copy-public-webhook-url.md)
+
+[Актуальная сессия о генерации путей](sessions/2026-12-10-generated-webhook-paths.md)
+
+[Актуальная сессия о реализации дизайна админки](sessions/2026-12-10-web-admin-design.md)
+
 [Актуальная сессия о нескольких маршрутах](sessions/2026-12-10-multiple-webhook-routes.md)
 
 [Последующая сессия про редизайн и замену авторизации](sessions/2026-12-10-figma-cookie-session.md)

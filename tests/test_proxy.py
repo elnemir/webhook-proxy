@@ -1,15 +1,19 @@
+import base64
 import gzip
 import hashlib
 import hmac
+from html import unescape
 import json
 import re
 import sqlite3
 from contextlib import asynccontextmanager
 
+import anyio
 import httpx
 import pytest
 from itsdangerous import TimestampSigner
 
+from app import admin
 from app.config import ADMIN_SESSION_COOKIE, Settings
 from app.main import create_app
 
@@ -271,13 +275,15 @@ async def test_json_log_omits_secrets(tmp_path, caplog):
     assert set(entry) == {"method", "path", "status", "duration_ms", "id"}
     assert entry["path"] == "/[secret]" and entry["id"] == 1
 
-async def test_existing_database_without_forwarded_headers_is_migrated(tmp_path):
+async def test_existing_database_history_is_migrated(tmp_path):
     async with service(tmp_path, lambda request: response(200, b"old")) as (client, _):
         assert (await client.get("/before")).status_code == 200
     with sqlite3.connect(tmp_path / "history.db") as connection:
         connection.execute("ALTER TABLE history DROP COLUMN forwarded_headers")
+        connection.execute("ALTER TABLE history DROP COLUMN is_test")
     async with service(tmp_path, lambda request: response(200, b"new")) as (client, db):
         assert db.get(1)["forwarded_headers"] is None
+        assert db.get(1)["is_test"] == 0
         assert (await sign_in(client)).status_code == 303
         assert (await client.get("/admin/history/1")).status_code == 200
         assert (await client.get("/after")).status_code == 200
@@ -385,7 +391,7 @@ async def test_route_forms_validate_paths_targets_auth_and_unique_updates(tmp_pa
         assert (await sign_in(client)).status_code == 303
         token = await get_token(client, endpoint)
         base = {"csrf_token": token, "target_url": "https://one.test/a", "enabled": "1"}
-        for path in ("", "word", "//absolute.test", "/admin/private", "/healthz", "/static/", "/x?y=1", "/x#anchor", "/../x", "/x/%61"):
+        for path in ("word", "//absolute.test", "/admin/private", "/healthz", "/static/", "/x?y=1", "/x#anchor", "/../x", "/x/%61"):
             assert (await client.post(endpoint, data=base | {"path": path})).status_code == 400
         invalid_target = await client.post(endpoint, data=base | {"path": "/foo", "target_url": "ftp://external.test/a"})
         assert invalid_target.status_code == 400
@@ -404,9 +410,433 @@ async def test_existing_database_without_route_table_keeps_default_target(tmp_pa
         db.set_target("https://old.test/hook")
         assert (await client.get("/any")).text == "https://old.test/hook"
     with sqlite3.connect(tmp_path / "history.db") as connection:
+        connection.execute("DROP TABLE route_test_templates")
         connection.execute("DROP TABLE webhook_routes")
     async with service(tmp_path, lambda request: response(200, str(request.url).encode())) as (client, db):
         assert db.routing_config("")["routes"] == []
         assert db.routing_config("")["fallback_enabled"]
         assert (await client.get("/any")).text == "https://old.test/hook"
         assert db.get(1)["target_url"] == "https://old.test/hook"
+        db.create_route("/orders", "https://receiver.test/orders", True)
+        route_id = db.routing_config("")["routes"][0]["id"]
+        fields = {"method": "POST", "headers": "", "body_mode": "text", "body": "sample"}
+        assert db.save_test_template(route_id, fields)
+        assert db.test_template(route_id) == fields
+
+
+async def test_generated_path_round_trip_and_rotation(tmp_path):
+    async with service(tmp_path, lambda request: response(200, str(request.url).encode()),
+                       secret_path="prefix") as (client, db):
+        endpoint = "/admin/settings/routes/new"
+        assert (await sign_in(client)).status_code == 303
+        token = await get_token(client, endpoint)
+        form = {"path": "/manual", "target_url": "https://events.test/receive", "enabled": "0", "csrf_token": token}
+        preview = await client.post(endpoint, data=form | {"action": "generate"})
+        assert preview.status_code == 200
+        generated = re.search(r'name="path" value="(/hook/[A-Za-z0-9_-]{24})"', preview.text)[1]
+        assert 'value="https://events.test/receive"' in preview.text
+        assert 'value="0" selected' in preview.text
+        assert db.routing_config("")["routes"] == []
+
+        assert (await client.post(endpoint, data=form | {"path": generated, "enabled": "1"})).status_code == 303
+        assert (await client.get("/prefix" + generated)).text == "https://events.test/receive"
+        existing = db.routing_config("")["routes"][0]
+        edit = f"/admin/settings/routes/{existing['id']}"
+        assert (await client.post(edit, data=form | {"action": "generate", "csrf_token": "bad"})).status_code == 403
+        draft = await client.post(edit, data=form | {"action": "generate", "enabled": "1"})
+        rotated = re.search(r'name="path" value="(/hook/[A-Za-z0-9_-]{24})"', draft.text)[1]
+        assert rotated != generated
+        assert db.route(existing["id"])["path"] == generated
+        assert (await client.post(edit, data=form | {"path": "", "enabled": "1"})).status_code == 400
+        assert (await client.post(edit, data=form | {"path": rotated, "enabled": "1"})).status_code == 303
+        assert (await client.get("/prefix" + rotated)).text == "https://events.test/receive"
+        assert (await client.get("/prefix" + generated)).text == "https://upstream.test/receiver?fixed=1"
+
+
+async def test_empty_new_path_retries_if_generated_path_is_taken(tmp_path, monkeypatch):
+    async with service(tmp_path, lambda request: response(200, str(request.url).encode())) as (client, db):
+        endpoint = "/admin/settings/routes/new"
+        assert (await sign_in(client)).status_code == 303
+        token = await get_token(client, endpoint)
+        form = {"csrf_token": token, "target_url": "https://events.test/receive", "enabled": "1"}
+        assert (await client.post(endpoint, data=form | {"path": "/hook/taken"})).status_code == 303
+        paths = iter(("/hook/taken", "/hook/available"))
+        monkeypatch.setattr(admin, "generate_public_path", lambda: next(paths))
+        assert (await client.post(endpoint, data=form | {"path": ""})).status_code == 303
+        assert [route["path"] for route in db.routing_config("")["routes"]] == ["/hook/available", "/hook/taken"]
+        assert (await client.get("/hook/available")).text == "https://events.test/receive"
+        monkeypatch.setattr(admin, "generate_public_path", lambda: "/hook/taken")
+        conflict = await client.post(endpoint, data=form)
+        assert conflict.status_code == 409
+        assert "Не удалось подобрать свободный путь" in conflict.text
+
+
+@pytest.mark.parametrize(("public_base", "secret_path", "root_url", "route_url"), [
+    ("", "", "https://proxy.test/", "https://proxy.test/orders/"),
+    ("https://hooks.example.test:8443/", "/edge part/token/",
+     "https://hooks.example.test:8443/edge%20part/token",
+     "https://hooks.example.test:8443/edge%20part/token/orders/"),
+])
+async def test_public_url_for_saved_and_generated_routes(tmp_path, public_base, secret_path, root_url, route_url):
+    async with service(tmp_path, lambda request: response(), public_base_url=public_base,
+                       secret_path=secret_path) as (client, db):
+        assert (await sign_in(client)).status_code == 303
+        endpoint = "/admin/settings/routes/new"
+        token = await get_token(client, endpoint)
+        form = {"target_url": "https://receiver.test/private", "enabled": "1", "csrf_token": token}
+        preview = await client.post(endpoint, data=form | {"action": "generate"})
+        assert preview.status_code == 200
+        generated = re.search(r'name="path" value="(/hook/[A-Za-z0-9_-]{24})"', preview.text)[1]
+        assert f'value="{root_url.rstrip("/")}{generated}"' in preview.text
+        assert 'id="public_url"' in preview.text
+        assert db.routing_config("")["routes"] == []
+
+        for path in ("/", "/orders/"):
+            assert (await client.post(endpoint, data=form | {"path": path})).status_code == 303
+        listing = (await client.get("/admin/settings")).text
+        assert f'readonly data-url value="{root_url}"' in listing
+        assert f'readonly data-url value="{route_url}"' in listing
+        assert 'readonly data-url value="https://receiver.test/private"' not in listing
+
+
+@pytest.mark.parametrize("public_base", [
+    "https://hooks.example.test/path", "https://hooks.example.test/?flag",
+    "https://user:password@hooks.example.test", "ftp://hooks.example.test",
+])
+def test_configured_public_base_requires_http_origin(public_base):
+    with pytest.raises(ValueError, match="public_base_url"):
+        Settings(_env_file=None, admin_password="test-password", public_base_url=public_base)
+
+
+
+async def test_admin_test_webhook_is_protected_and_records_result(tmp_path):
+    seen = []
+
+    async def handler(request):
+        seen.append(request)
+        return response(422, b'{"detail":"webhook rejected the test"}',
+                        headers={"content-type": "application/json", "x-result": "confirmed",
+                                 "set-cookie": "private=value"})
+
+    async with service(tmp_path, handler, secret_path="edge/token", api_key="private-key") as (client, db):
+        db.create_route("/orders", "https://receiver.test/events?env=check", True)
+        db.create_route("/paused", "https://receiver.test/paused", False)
+        endpoint = "/admin/settings/routes/1/test"
+        assert (await client.post(endpoint, data={"csrf_token": "unknown"})).status_code == 401
+        assert (await sign_in(client)).status_code == 303
+        listing = await client.get("/admin/settings")
+        assert 'href="/admin/settings/routes/1/test"' in listing.text
+        assert "Тестовый запрос /edge/token/orders" in listing.text
+        token = form_token(listing)
+        assert (await client.post(endpoint, data={"csrf_token": "invalid"})).status_code == 403
+        assert (await client.post("/admin/settings/routes/404/test", data={"csrf_token": token})).status_code == 404
+        assert (await client.post("/admin/settings/routes/2/test", data={"csrf_token": token})).status_code == 409
+        assert seen == []
+        query = {"csrf_token": token, "target_url": "https://ignored.test/override"}
+        launched = await client.post(endpoint, data=query, headers={"x-api-key": "private-key",
+                                                                   "authorization": "Bearer operator"})
+        assert launched.status_code == 303
+        result_url = launched.headers["location"]
+        assert result_url == "/admin/history/1"
+        for _ in range(2):
+            result = await client.get(result_url)
+            assert result.status_code == 200 and "Результат тестового запроса" in result.text
+            assert "422" in result.text and "webhook rejected the test" in result.text
+            assert "x-result: confirmed" in result.text and "private=value" not in result.text
+        assert len(seen) == 1
+        outgoing = seen[0]
+        assert outgoing.method == "POST"
+        assert str(outgoing.url) == "https://receiver.test/events?env=check"
+        assert json.loads(outgoing.content) == {"test": True}
+        assert outgoing.headers["x-relay-test"] == "1"
+        assert "cookie" not in outgoing.headers and "authorization" not in outgoing.headers
+        assert "x-api-key" not in outgoing.headers and "x-forwarded-for" not in outgoing.headers
+        assert db.get(1)["path"] == "/edge/token/orders" and db.get(1)["is_test"] == 1
+        assert "Тест" in (await client.get("/admin")).text
+        public = await client.post("/edge/token/orders", headers={"x-api-key": "private-key", "x-relay-test": "1"})
+        assert public.status_code == 422 and db.get(2)["is_test"] == 0
+
+
+@pytest.mark.parametrize(("scenario", "expected_status", "expected_error", "truncated"), [
+    ("connect_error", 502, "upstream_error", False),
+    ("deadline", 504, "upstream_timeout", False),
+    ("late_failure", 201, "upstream_timeout", False),
+    ("preview_limit", 201, None, True),
+])
+async def test_admin_webhook_test_records_errors_and_limits_preview(
+    tmp_path, scenario, expected_status, expected_error, truncated,
+):
+    async def handler(request):
+        if scenario == "connect_error":
+            raise httpx.ConnectError("private receiver details")
+        if scenario == "deadline":
+            await anyio.sleep_forever()
+        if scenario == "late_failure":
+            return response(201, b"part", httpx.ReadTimeout("private receiver details"),
+                            headers={"content-type": "text/plain"})
+        return response(201, b"oversized", httpx.ReadTimeout("must not read this chunk"),
+                        headers={"content-type": "text/plain"})
+
+    async with service(tmp_path, handler, max_body_store_bytes=4, timeout_seconds=0.1) as (client, db):
+        db.create_route("/orders", "https://receiver.test/events", True)
+        assert (await sign_in(client)).status_code == 303
+        token = await get_token(client, "/admin/settings")
+        launched = await client.post("/admin/settings/routes/1/test", data={"csrf_token": token})
+        assert launched.status_code == 303
+        row = db.get(1)
+        assert row["response_status"] == expected_status
+        assert row["error"] == expected_error
+        assert row["response_truncated"] == truncated and len(row["response_body"]) <= 4
+        result = await client.get(launched.headers["location"])
+        assert result.status_code == 200 and "Результат тестового запроса" in result.text
+        assert "private receiver details" not in result.text
+
+
+@pytest.mark.parametrize(("mode", "form_body", "expected_body"), [
+    ("text", '\r\n{ "name": "пример" }\r\n', '\n{ "name": "пример" }\n'.encode()),
+    ("base64", base64.b64encode(b"\x00\xff\r\nabc\r").decode(), b"\x00\xff\r\nabc\r"),
+    ("text", "", b""),
+])
+async def test_custom_webhook_delivery_preserves_method_headers_and_payload(tmp_path, mode, form_body, expected_body):
+    seen = []
+
+    async def handler(request):
+        seen.append(request)
+        return response(201, b"acknowledged", headers={"content-type": "text/plain"})
+
+    signature = hmac.new(b"fixture-key", expected_body, hashlib.sha256).hexdigest()
+    async with service(tmp_path, handler, api_key="ingress-key") as (client, db):
+        db.create_route("/orders", "https://receiver.test/events", True)
+        assert (await sign_in(client)).status_code == 303
+        endpoint = "/admin/settings/routes/1/test"
+        page = await client.get(endpoint)
+        assert page.status_code == 200 and "HTTP-метод" in page.text and "Формат тела" in page.text
+        assert seen == []
+        form = {
+            "csrf_token": form_token(page), "method": "PATCH", "body_mode": mode, "body": form_body,
+            "headers": f"Content-Type: application/octet-stream\r\nX-Signature: {signature}\r\n"
+                       "X-Repeat: one\r\nx-repeat: two\r\nX-API-Key: outbound-key\r\nAuthorization: Bearer custom",
+        }
+        launched = await client.post(endpoint, data=form)
+        assert launched.status_code == 303
+        assert len(seen) == 1
+        outgoing = seen[0]
+        assert outgoing.method == "PATCH" and outgoing.content == expected_body
+        assert outgoing.headers.get_list("x-repeat") == ["one", "two"]
+        assert outgoing.headers["x-signature"] == signature
+        assert outgoing.headers["x-api-key"] == "outbound-key"
+        assert outgoing.headers["authorization"] == "Bearer custom"
+        assert "x-relay-test" not in outgoing.headers
+        detail = await client.get(launched.headers["location"])
+        assert "acknowledged" in detail.text and "outbound-key" not in detail.text and "Bearer custom" not in detail.text
+        assert db.get(1)["request_body"] == expected_body
+
+
+@pytest.mark.parametrize(("changes", "field"), [
+    ({"method": "CONNECT"}, "method"),
+    ({"method": "GET /"}, "method"),
+    ({"headers": "No delimiter"}, "headers"),
+    ({"headers": "Content-Length: 1"}, "headers"),
+    ({"headers": "X-Forwarded-For: 192.0.2.1"}, "headers"),
+    ({"headers": "X-Test: bad\x00value"}, "headers"),
+    ({"body_mode": "base64", "body": "???not base64"}, "body"),
+    ({"body": "x" * (256 * 1024 + 1)}, "body"),
+])
+async def test_invalid_custom_webhook_draft_does_not_send(tmp_path, changes, field):
+    def handler(request):
+        pytest.fail("Invalid draft sent an upstream request")
+
+    async with service(tmp_path, handler) as (client, db):
+        db.create_route("/orders", "https://receiver.test/events", True)
+        endpoint = "/admin/settings/routes/1/test"
+        assert (await client.get(endpoint)).status_code == 401
+        assert (await sign_in(client)).status_code == 303
+        token = await get_token(client, endpoint)
+        form = {"csrf_token": token, "method": "POST", "headers": "", "body_mode": "text", "body": "keep this"}
+        result = await client.post(endpoint, data=form | changes)
+        assert result.status_code == 400
+        assert f'id="{field}-error"' in result.text
+        assert not db.list()
+
+
+async def test_history_replay_prefills_original_request_and_sends_edited_data(tmp_path):
+    seen = []
+
+    async def handler(request):
+        seen.append(request)
+        return response(201, b"acknowledged", headers={"content-type": "text/plain"})
+
+    wire = b"\x00\xff\r\ninitial"
+    async with service(tmp_path, handler, secret_path="edge/part", api_key="ingress-key") as (client, db):
+        db.create_route("/orders", "https://receiver.test/events?fixed=1", True)
+        initial = await client.patch("/edge/part/orders?raw=%2f&raw=+", content=wire, headers=[
+            ("content-type", "application/octet-stream"), ("x-repeat", "one"), ("x-repeat", "two"),
+            ("authorization", "Bearer original"), ("x-api-key", "ingress-key"),
+            ("connection", "x-hop"), ("x-hop", "local"),
+        ])
+        assert initial.status_code == 201
+        replay_url = "/admin/history/1/replay"
+        assert (await client.get(replay_url)).status_code == 401
+        assert (await sign_in(client)).status_code == 303
+        assert f'href="{replay_url}">Повторить запрос' in (await client.get("/admin/history/1")).text
+
+        draft = await client.get(replay_url)
+        assert draft.status_code == 200 and len(seen) == 1
+        assert 'name="method" list="test-methods" value="PATCH"' in draft.text
+        assert '<option value="base64" selected>' in draft.text
+        assert base64.b64encode(wire).decode() in draft.text
+        source_headers = unescape(re.search(r'<textarea[^>]*name="headers"[^>]*>(.*?)</textarea>', draft.text, re.S)[1])
+        assert "x-repeat: one\nx-repeat: two" in source_headers
+        assert "authorization" not in source_headers and "x-hop" not in source_headers and "content-length" not in source_headers
+        assert "authorization, x-api-key" in draft.text
+        assert "Bearer original" not in draft.text and "ingress-key" not in draft.text
+
+        form = {
+            "csrf_token": form_token(draft), "method": "PUT", "headers": "X-Edited: yes",
+            "body_mode": "text", "body": "edited\r\nbody",
+            "target_version": re.search(r'name="target_version" value="([^"]+)"', draft.text)[1],
+        }
+        assert (await client.post(replay_url, data=form | {"csrf_token": "bad"})).status_code == 403
+        assert len(seen) == 1
+        submit = await client.post(replay_url, data=form)
+        assert submit.status_code == 303 and len(seen) == 2
+        outgoing = seen[1]
+        assert outgoing.method == "PUT" and outgoing.headers["x-edited"] == "yes"
+        assert outgoing.content == b"edited\nbody"
+        assert outgoing.url.raw_path == b"/events?fixed=1&raw=%2f&raw=+"
+        assert db.get(1)["request_body"] == wire and db.get(2)["is_test"] == 1
+
+
+async def test_history_replay_requires_confirmation_for_truncated_body_and_uses_current_target(tmp_path):
+    seen = []
+
+    async def handler(request):
+        seen.append(request)
+        return response(202, b"ok")
+
+    async with service(tmp_path, handler, max_body_store_bytes=3) as (client, db):
+        assert (await client.post("/fallback?a=1", content=b"original")).status_code == 202
+        assert db.get(1)["request_truncated"] == 1
+        db.set_target("https://current.test/path?base=1")
+        assert (await sign_in(client)).status_code == 303
+        replay_url = "/admin/history/1/replay"
+        draft = await client.get(replay_url)
+        assert draft.status_code == 200
+        assert "В истории сохранено неполное тело" in draft.text
+        assert "Текущий адрес отличается от адреса в истории" in draft.text
+        assert "https://current.test/path?base=1&amp;a=1" in draft.text
+        assert "https://upstream.test/receiver?fixed=1&amp;a=1" in draft.text
+        form = {"csrf_token": form_token(draft), "method": "POST", "headers": "", "body_mode": "text",
+                "body": "replacement", "target_version": re.search(r'name="target_version" value="([^"]+)"', draft.text)[1]}
+        assert (await client.post(replay_url, data=form)).status_code == 400
+        assert len(seen) == 1
+        db.set_target("https://changed.test/path?base=1")
+        confirmed = form | {"confirm_partial": "1"}
+        stale = await client.post(replay_url, data=confirmed)
+        assert stale.status_code == 409 and "Целевой адрес изменился" in stale.text
+        assert len(seen) == 1
+        confirmed["target_version"] = re.search(r'name="target_version" value="([^"]+)"', stale.text)[1]
+        assert (await client.post(replay_url, data=confirmed)).status_code == 303
+        assert str(seen[1].url) == "https://changed.test/path?base=1&a=1"
+        assert seen[1].content == b"replacement"
+
+        db.create_route("/fallback", "https://disabled.test/", False)
+        assert (await client.get(replay_url)).status_code == 409
+        assert (await client.post(replay_url, data=form | {"confirm_partial": "1"})).status_code == 409
+        assert len(seen) == 2
+        assert (await client.get("/admin/history/999/replay")).status_code == 404
+
+
+async def test_route_test_template_persists_per_route_and_never_sends_on_save(tmp_path):
+    sent = []
+
+    async def handler(request):
+        sent.append(request)
+        return response(201, b"acknowledged")
+
+    binary = b"\x00\xff\r\n"
+    configured = {
+        "method": "PUT", "headers": "Content-Type: application/octet-stream\nX-Repeat: A\nX-Repeat: B",
+        "body_mode": "base64", "body": base64.b64encode(binary).decode(),
+    }
+
+    async with service(tmp_path, handler) as (client, db):
+        db.create_route("/orders", "https://receiver.test/orders", True)
+        db.create_route("/payments", "https://receiver.test/payments", True)
+        endpoint = "/admin/settings/routes/1/test"
+        assert (await client.post(endpoint, data={"action": "save_template"})).status_code == 401
+        assert (await sign_in(client)).status_code == 303
+        token = await get_token(client, endpoint)
+        form = configured | {"action": "save_template", "csrf_token": token}
+        assert (await client.post(endpoint, data=form | {"csrf_token": "bad"})).status_code == 403
+        result = await client.post(endpoint, data=form)
+        assert result.status_code == 303 and result.headers["location"] == endpoint + "?template_saved=1"
+        assert sent == [] and db.list() == []
+        assert db.test_template(1) == configured and db.test_template(2) is None
+        loaded = await client.get(result.headers["location"])
+        assert "Шаблон сохранён" in loaded.text and 'value="PUT"' in loaded.text
+        other = await client.get("/admin/settings/routes/2/test")
+        assert 'value="POST"' in other.text and configured["body"] not in other.text
+
+        invalid = await client.post(endpoint, data=form | {"body": "???invalid"})
+        assert invalid.status_code == 400
+        assert db.test_template(1) == configured and sent == []
+
+    async with service(tmp_path, handler) as (client, db):
+        assert (await sign_in(client)).status_code == 303
+        reopened = await client.get(endpoint)
+        assert configured["body"] in reopened.text
+        assert "X-Repeat: A" in reopened.text and "X-Repeat: B" in reopened.text
+        token = form_token(reopened)
+        result = await client.post(endpoint, data={"csrf_token": token})
+        assert result.status_code == 303
+        assert sent[0].method == "PUT" and sent[0].content == binary
+        assert sent[0].headers.get_list("x-repeat") == ["A", "B"]
+
+        updated = {"method": "HEAD", "headers": "", "body_mode": "text", "body": ""}
+        assert (await client.post(endpoint, data=updated | {"csrf_token": token, "action": "save_template"})).status_code == 303
+        assert db.test_template(1) == updated and len(sent) == 1
+        db.update_route(1, "/renamed", "https://receiver.test/renamed", True)
+        assert db.test_template(1) == updated
+        db.delete_route(1)
+        assert db.test_template(1) is None and db.get(1)["request_body"] == binary
+
+
+async def test_replay_can_save_to_matching_route_without_sending_or_storing_query(tmp_path):
+    seen = []
+
+    async def handler(request):
+        seen.append(request)
+        return response(202, b"ok")
+
+    async with service(tmp_path, handler) as (client, db):
+        db.create_route("/orders", "https://receiver.test/orders", True)
+        assert (await client.post("/orders?event=one", content=b"original")).status_code == 202
+        assert (await client.post("/fallback", content=b"fallback")).status_code == 202
+        assert (await sign_in(client)).status_code == 303
+
+        endpoint = "/admin/history/1/replay"
+        draft = await client.get(endpoint)
+        assert "Сохранить как шаблон" in draft.text
+        form = {
+            "csrf_token": form_token(draft), "target_version": re.search(r'name="target_version" value="([^"]+)"', draft.text)[1],
+            "method": "PATCH", "headers": "Content-Type: text/plain", "body_mode": "text", "body": "from history",
+        }
+        saved = await client.post(endpoint, data=form | {"action": "save_template"})
+        assert saved.status_code == 200 and "Шаблон сохранён" in saved.text
+        assert len(seen) == 2 and "event=one" in saved.text
+        assert db.test_template(1) == {"method": "PATCH", "headers": "Content-Type: text/plain",
+                                       "body_mode": "text", "body": "from history"}
+
+        endpoint = "/admin/settings/routes/1/test"
+        assert (await client.post(endpoint, data={"csrf_token": form["csrf_token"]})).status_code == 303
+        assert str(seen[2].url) == "https://receiver.test/orders" and seen[2].content == b"from history"
+        fallback = await client.get("/admin/history/2/replay")
+        assert "Сохранить как шаблон" not in fallback.text
+        fallback_form = {
+            "csrf_token": form_token(fallback),
+            "target_version": re.search(r'name="target_version" value="([^"]+)"', fallback.text)[1],
+            "action": "save_template",
+        }
+        assert (await client.post("/admin/history/2/replay", data=fallback_form)).status_code == 409
+        assert len(seen) == 3

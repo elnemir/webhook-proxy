@@ -5,13 +5,23 @@ from dataclasses import dataclass, field
 import httpx
 from starlette.requests import Request
 
-from .config import ADMIN_SESSION_COOKIE
+from .config import ADMIN_SESSION_COOKIE, RESERVED_NAMESPACES
 
 HOP_BY_HOP = {
     b"host", b"connection", b"content-length", b"transfer-encoding", b"keep-alive",
     b"upgrade", b"te", b"trailer",
 }
 SENSITIVE = {b"authorization", b"cookie", b"set-cookie", b"x-api-key"}
+
+
+def resolve_public_path(path: str, secret_path: str) -> str | None:
+    path = path.removeprefix("/")
+    prefix = secret_path.strip("/")
+    if path.split("/", 1)[0] in RESERVED_NAMESPACES:
+        return None
+    if prefix and path != prefix and not path.startswith(prefix + "/"):
+        return None
+    return "/" + (path.removeprefix(prefix).removeprefix("/") if prefix else path)
 
 
 def filter_headers(headers, *, remove=()):

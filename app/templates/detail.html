@@ -1,9 +1,13 @@
 {% extends 'base.html' %}
 {% from '_ui.html' import arrow, badge, code_card, heading, status_badge %}
-{% block title %}Детали запроса{% endblock %}
+{% set detail_title = 'Результат тестового запроса' if row.is_test else 'Детали запроса' %}
+{% block title %}{{ detail_title }}{% endblock %}
 {% block content %}
-<a class="button back-link" href="{{ back_url }}">{{ arrow('‹') }} К истории</a>
-{{ heading('Детали запроса', row.time_text) }}
+<div class="form-actions">
+  <a class="button back-link" href="{{ '/admin/settings' if row.is_test else back_url }}">{{ arrow('‹') }} {{ 'К маршрутам' if row.is_test else 'К истории' }}</a>
+  <a class="button" href="/admin/history/{{ row.id }}/replay">Повторить запрос</a>
+</div>
+{{ heading(detail_title, row.time_text) }}
 
 <section class="panel request-summary" aria-label="Сведения о запросе">
   <div class="label-group">
@@ -20,13 +24,13 @@
     {% endif %}
   </dl>
 </section>
-<div class="exchange">
+<div class="exchange{% if row.is_test %} exchange--test{% endif %}">
   <div class="exchange-column">
     {{ code_card('Входящие заголовки', pairs=row.request_headers) }}
     {% if row.forwarded_headers is not none %}{{ code_card('Исходящие заголовки', pairs=row.forwarded_headers) }}{% endif %}
     {{ code_card('Тело запроса', text=row.request_body_text, kind=row.request_body_kind, truncated=row.request_truncated) }}
   </div>
-  <div class="exchange-column">
+  <div class="exchange-column exchange-response">
     {{ code_card('Заголовки ответа', pairs=row.response_headers) }}
     {{ code_card('Тело ответа', text=row.response_body_text, kind=row.response_body_kind, truncated=row.response_truncated) }}
   </div>

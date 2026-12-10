@@ -62,7 +62,7 @@
     <tbody role="rowgroup">
       {% for row in rows %}
       <tr role="row">
-        <td role="cell" class="history-method">{{ badge(row.method, 'method') }}</td>
+        <td role="cell" class="history-method"><div class="label-group">{{ badge(row.method, 'method') }}{% if row.is_test %}{{ badge('Тест') }}{% endif %}</div></td>
         <td role="cell" class="history-path"><a href="/admin/history/{{ row.id }}{{ detail_query }}" class="request-link" aria-label="Детали запроса {{ row.method }} {{ row.path }}"><code>{{ row.path }}{% if row.query %}<wbr><span class="muted">?{{ row.query }}</span>{% endif %}</code></a></td>
         <td role="cell" class="history-status">{{ status_badge(row.response_status) }}</td>
         <td role="cell" class="history-duration"><code>{{ '%g' | format(row.duration_ms | round(1)) }} мс</code><span class="mobile-only row-arrow" aria-hidden="true">›</span></td>

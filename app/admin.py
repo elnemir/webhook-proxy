@@ -6,8 +6,9 @@ import sqlite3
 from datetime import datetime, timezone
 from http import HTTPStatus
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, quote, unquote, urlencode
 
+import httpx
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -15,7 +16,11 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from .config import ADMIN_SESSION_COOKIE, validate_public_path, validate_target
+from .config import ADMIN_SESSION_COOKIE, PUBLIC_PATH, RESERVED_NAMESPACES, validate_public_path, validate_target
+from .delivery_form import (
+    DEFAULT_TEST_FIELDS, MAX_TEST_FORM_BYTES, InvalidDeliveryField, delivery_fields_from_history, parse_delivery_payload,
+)
+from .proxy import resolve_public_path, upstream_url
 
 router = APIRouter()
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
@@ -78,17 +83,17 @@ def tokens_match(submitted, expected):
     return bool(submitted and expected and hmac.compare_digest(submitted.encode(), expected.encode()))
 
 
-async def read_form(request):
+async def read_form(request, *, max_bytes=MAX_FORM_BYTES, max_fields=5):
     media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     if media_type != "application/x-www-form-urlencoded":
         raise HTTPException(415, "Ожидается HTML-форма", headers=PRIVATE_HEADERS)
     body = bytearray()
     async for chunk in request.stream():
-        if len(chunk) > MAX_FORM_BYTES - len(body):
+        if len(chunk) > max_bytes - len(body):
             raise HTTPException(413, "Форма слишком большая", headers=PRIVATE_HEADERS)
         body.extend(chunk)
     try:
-        pairs = parse_qsl(body.decode("utf-8"), max_num_fields=4, keep_blank_values=True, errors="strict")
+        pairs = parse_qsl(body.decode("utf-8"), max_num_fields=max_fields, keep_blank_values=True, errors="strict")
     except (UnicodeError, ValueError):
         raise HTTPException(400, "Некорректная форма", headers=PRIVATE_HEADERS) from None
     if len(pairs) != len(dict(pairs)):
@@ -96,8 +101,8 @@ async def read_form(request):
     return dict(pairs)
 
 
-async def protected_form(request):
-    form = await read_form(request)
+async def protected_form(request, *, max_bytes=MAX_FORM_BYTES, max_fields=5):
+    form = await read_form(request, max_bytes=max_bytes, max_fields=max_fields)
     if not tokens_match(form.get("csrf_token"), request.state.session_nonce):
         raise HTTPException(403, "Недействительный токен формы", headers=PRIVATE_HEADERS)
     return form
@@ -221,10 +226,24 @@ def detail(request: Request, item_id: int):
     return page(request, "detail.html", row=row, phrase=phrase, back_url=back_url)
 
 
+def public_origin_and_prefix(request):
+    config = request.app.state.settings
+    origin = config.public_base_url or f"{request.url.scheme}://{request.url.netloc}"
+    prefix = config.secret_path.get_secret_value().strip("/")
+    return origin, "/" + quote(prefix, safe="/") if prefix else ""
+
+
+def public_route_path(prefix, path):
+    return prefix if prefix and path == "/" else prefix + path
+
+
 def settings_context(request):
     config = request.app.state.settings
     routing = request.app.state.db.routing_config(config.target_url)
-    routing["prefix"] = config.secret_path.get_secret_value().strip("/")
+    origin, prefix = public_origin_and_prefix(request)
+    for route in routing["routes"]:
+        path = public_route_path(prefix, route["path"])
+        route.update(public_path=path, public_url=origin + path)
     return routing
 
 
@@ -272,9 +291,22 @@ async def save(request: Request):
     return routes_redirect()
 
 
-def route_page(request, route, *, status_code=200, error=None, error_field=None):
-    prefix = request.app.state.settings.secret_path.get_secret_value().strip("/")
-    return page(request, "route.html", route=route, prefix=prefix, status_code=status_code, error=error, error_field=error_field)
+def route_page(request, route, *, status_code=200, error=None, error_field=None, generated=False, test_error=None):
+    origin, prefix = public_origin_and_prefix(request)
+    try:
+        path = validate_public_path(route["path"])
+    except ValueError:
+        public_url = ""
+    else:
+        public_url = origin + public_route_path(prefix, path)
+    return page(request, "route.html", route=route, prefix=prefix, status_code=status_code,
+                error=error, error_field=error_field, generated=generated, test_error=test_error, public_origin=origin,
+                public_url=public_url, public_path_pattern=PUBLIC_PATH.pattern,
+                reserved_paths=" ".join(sorted(RESERVED_NAMESPACES)))
+
+
+def generate_public_path():
+    return f"/hook/{secrets.token_urlsafe(18)}"
 
 
 @router.get("/admin/settings/routes/new", response_class=HTMLResponse)
@@ -298,8 +330,16 @@ async def persist_route(request, route_id=None):
     form = await protected_form(request)
     route = {"id": route_id, "path": form.get("path", ""), "target_url": form.get("target_url", ""),
              "enabled": form.get("enabled") == "1"}
+    db = request.app.state.db
+    if form.get("action") == "generate":
+        if route_id is not None and not await run_in_threadpool(db.route, route_id):
+            return route_not_found(request)
+        route["path"] = generate_public_path()
+        return route_page(request, route, generated=True)
+
+    auto_path = route_id is None and not route["path"].strip()
     try:
-        path = validate_public_path(route["path"])
+        path = "" if auto_path else validate_public_path(route["path"])
     except ValueError as exc:
         return route_page(request, route, status_code=400, error=str(exc), error_field="path")
     try:
@@ -309,18 +349,21 @@ async def persist_route(request, route_id=None):
     if form.get("enabled") not in {"0", "1"}:
         return route_page(request, route, status_code=400, error="Выберите статус маршрута", error_field="enabled")
 
-    db = request.app.state.db
-    try:
-        if route_id is None:
-            await run_in_threadpool(db.create_route, path, target, route["enabled"])
-        elif not await run_in_threadpool(db.update_route, route_id, path, target, route["enabled"]):
-            return route_not_found(request)
-    except sqlite3.IntegrityError as exc:
-        if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
-            raise
-        return route_page(request, route, status_code=409, error="Этот публичный путь уже используется.",
-                          error_field="path")
-    return routes_redirect()
+    for _ in range(3 if auto_path else 1):
+        try:
+            if route_id is None:
+                await run_in_threadpool(db.create_route, generate_public_path() if auto_path else path,
+                                        target, route["enabled"])
+            elif not await run_in_threadpool(db.update_route, route_id, path, target, route["enabled"]):
+                return route_not_found(request)
+        except sqlite3.IntegrityError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+                raise
+        else:
+            return routes_redirect()
+    error = ("Не удалось подобрать свободный путь. Повторите сохранение."
+             if auto_path else "Этот публичный путь уже используется.")
+    return route_page(request, route, status_code=409, error=error, error_field="path")
 
 
 @router.post("/admin/settings/routes/new")
@@ -331,6 +374,166 @@ async def create_route(request: Request):
 @router.post("/admin/settings/routes/{route_id:int}")
 async def update_route(request: Request, route_id: int):
     return await persist_route(request, route_id)
+
+
+def route_test_context(request, route, *, has_template=False, template_saved=False):
+    origin, prefix = public_origin_and_prefix(request)
+    path = public_route_path(prefix, route["path"])
+    return {
+        "action": f"/admin/settings/routes/{route['id']}/test",
+        "back_url": "/admin/settings",
+        "public_url": origin + path,
+        "target_url": route["target_url"],
+        "template_route_id": route["id"],
+        "has_template": has_template,
+        "template_saved": template_saved,
+    }
+
+
+def test_route_page(request, context, fields, *, status_code=200, error=None, error_field=None):
+    return page(request, "test_route.html", fields=fields, status_code=status_code,
+                error=error, error_field=error_field, **context)
+
+
+async def send_test_delivery(request, context, fields, public_path, target, *, query=b""):
+    try:
+        payload = parse_delivery_payload(fields)
+    except InvalidDeliveryField as exc:
+        return test_route_page(request, context, fields, status_code=400, error=str(exc), error_field=exc.field)
+
+    item_id = await request.app.state.proxy_endpoint.test_route(
+        request.app, public_path, target, payload, query=query,
+    )
+    if item_id is None:
+        return test_route_page(request, context, fields, status_code=503, error="Тест выполнен, но результат не сохранился.")
+    return RedirectResponse(f"/admin/history/{item_id}", status_code=303, headers=PRIVATE_HEADERS)
+
+
+async def save_delivery_template(request, context, fields):
+    route_id = context["template_route_id"]
+    if route_id is None:
+        return test_route_page(request, context, fields, status_code=409,
+                               error="Для сохранения шаблона нужен отдельный маршрут.")
+    try:
+        parse_delivery_payload(fields)
+    except InvalidDeliveryField as exc:
+        return test_route_page(request, context, fields, status_code=400, error=str(exc), error_field=exc.field)
+    if not await run_in_threadpool(request.app.state.db.save_test_template, route_id, fields):
+        return route_not_found(request)
+    if context.get("replay"):
+        return test_route_page(request, {**context, "template_saved": True}, fields)
+    return RedirectResponse(f"{context['action']}?template_saved=1", status_code=303, headers=PRIVATE_HEADERS)
+
+
+@router.get("/admin/settings/routes/{route_id:int}/test", response_class=HTMLResponse)
+def prepare_test_route(request: Request, route_id: int, template_saved: bool = False):
+    if blocked := guard(request):
+        return blocked
+    db = request.app.state.db
+    route = db.route(route_id)
+    if route is None:
+        return route_not_found(request)
+    if not route["enabled"]:
+        return route_page(request, route, status_code=409, test_error="Включите маршрут перед проверкой.")
+    template = db.test_template(route_id)
+    context = route_test_context(request, route, has_template=template is not None, template_saved=bool(template and template_saved))
+    return test_route_page(request, context, template or DEFAULT_TEST_FIELDS)
+
+
+@router.post("/admin/settings/routes/{route_id:int}/test")
+async def test_route(request: Request, route_id: int):
+    if blocked := guard(request):
+        return blocked
+    form = await protected_form(request, max_bytes=MAX_TEST_FORM_BYTES, max_fields=6)
+    db = request.app.state.db
+    route = await run_in_threadpool(db.route, route_id)
+    if route is None:
+        return route_not_found(request)
+    if not route["enabled"]:
+        return route_page(request, route, status_code=409, test_error="Включите маршрут перед проверкой.")
+
+    template = await run_in_threadpool(db.test_template, route_id)
+    defaults = template or DEFAULT_TEST_FIELDS
+    fields = {key: form.get(key, default) for key, default in defaults.items()}
+    context = route_test_context(request, route, has_template=template is not None)
+    if form.get("action") == "save_template":
+        return await save_delivery_template(request, context, fields)
+
+    _, prefix = public_origin_and_prefix(request)
+    path = public_route_path(prefix, route["path"])
+    return await send_test_delivery(request, context, fields, path, route["target_url"])
+
+
+@router.api_route("/admin/history/{item_id:int}/replay", methods=["GET", "POST"], response_class=HTMLResponse)
+async def replay_history(request: Request, item_id: int):
+    if blocked := guard(request):
+        return blocked
+    form = (await protected_form(request, max_bytes=MAX_TEST_FORM_BYTES, max_fields=8)
+            if request.method == "POST" else None)
+    db = request.app.state.db
+    row = await run_in_threadpool(db.get, item_id)
+    if row is None:
+        return page(request, "not_found.html", status_code=404, heading="Запись не найдена",
+                    back_url="/admin", back_title="К истории")
+
+    settings = request.app.state.settings
+    path = row["path"]
+    relative_path = resolve_public_path(unquote(path), settings.secret_path.get_secret_value())
+    resolved = (await run_in_threadpool(db.resolve_route, relative_path, settings.target_url)
+                if relative_path is not None else None)
+    target = resolved["target_url"] if resolved is not None else None
+    route_id = resolved["route_id"] if resolved is not None else None
+    query_text = row["query"]
+    query = query_text.encode("latin-1")
+    origin, _ = public_origin_and_prefix(request)
+    unavailable = "Для исходного пути сейчас нет действующего маршрута." if target is None else None
+    target_url = None
+    if target is not None:
+        try:
+            target_url = str(upstream_url(target, query))
+        except (httpx.InvalidURL, UnicodeError):
+            unavailable = "Исходную строку запроса невозможно передать как HTTP query."
+
+    saved_headers = header_pairs(row["request_headers"])
+    saved_body = row["request_body"] or b""
+    defaults, omitted_headers = delivery_fields_from_history(row["method"], saved_headers, saved_body)
+    fields = defaults if form is None else {key: form.get(key, default) for key, default in defaults.items()}
+    truncated = bool(row["request_truncated"]) or any(
+        name.lower() == "content-length" and len(value) <= 20 and value.isascii() and value.isdecimal()
+        and int(value) > len(saved_body) for name, value in saved_headers
+    )
+    confirmed_partial = form is not None and form.get("confirm_partial") == "1"
+    target_version = hashlib.sha256(f"{route_id}:{target_url}".encode()).hexdigest() if target_url else ""
+    context = {
+        "action": f"/admin/history/{item_id}/replay",
+        "back_url": f"/admin/history/{item_id}",
+        "public_url": origin + path + (f"?{query_text}" if query_text else ""),
+        "target_url": target_url,
+        "template_route_id": route_id,
+        "replay": {
+            "previous_target": row["target_url"] if target_url != row["target_url"] else None,
+            "omitted_headers": omitted_headers,
+            "truncated": truncated,
+            "confirmed_partial": confirmed_partial,
+            "target_version": target_version,
+            "unavailable": unavailable,
+        },
+    }
+    if unavailable:
+        return test_route_page(request, context, fields, status_code=409)
+    if form is None:
+        return test_route_page(request, context, fields)
+    if form.get("target_version") != target_version:
+        return test_route_page(request, context, fields, status_code=409,
+                               error="Целевой адрес изменился. Проверьте его и повторите отправку.")
+    if truncated and not confirmed_partial:
+        return test_route_page(
+            request, context, fields, status_code=400, error_field="confirm_partial",
+            error="Подтвердите отправку тела, показанного в форме.",
+        )
+    if form.get("action") == "save_template":
+        return await save_delivery_template(request, context, fields)
+    return await send_test_delivery(request, context, fields, path, target, query=query)
 
 
 @router.post("/admin/settings/routes/{route_id:int}/delete")

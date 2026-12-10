@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from '_ui.html' import badge, csrf, heading %}
+{% from '_ui.html' import badge, copy_url, csrf, heading, test_link %}
 {% block title %}Маршруты вебхуков{% endblock %}
 {% block content %}
 <header class="page-header">
@@ -23,12 +23,17 @@
     </thead>
     <tbody role="rowgroup">
       {% for route in routes %}
-      {% set public_path = ('/' ~ prefix if prefix else '') ~ (route.path if route.path != '/' or not prefix else '') %}
       <tr role="row">
-        <td role="cell" class="route-path"><code>{{ public_path }}</code></td>
+        <td role="cell" class="route-path"><code>{{ route.public_path }}</code></td>
         <td role="cell" class="route-target"><code>{{ route.target_url }}</code></td>
         <td role="cell" class="route-state">{{ badge('Включён' if route.enabled else 'Выключен', 'success' if route.enabled else 'neutral') }}</td>
-        <td role="cell" class="route-action"><a class="button" href="/admin/settings/routes/{{ route.id }}" aria-label="Изменить {{ public_path }}">Изменить</a></td>
+        <td role="cell" class="route-action">
+          <div class="route-actions">
+            {{ copy_url(route.public_url, route.public_path) }}
+            {{ test_link(route.id, route.enabled, route.public_path) }}
+            <a class="button" href="/admin/settings/routes/{{ route.id }}" aria-label="Изменить {{ route.public_path }}">Изменить</a>
+          </div>
+        </td>
       </tr>
       {% endfor %}
     </tbody>
@@ -59,3 +64,5 @@
   </form>
 </section>
 {% endblock %}
+
+{% block scripts %}<script src="/static/copy-url.js" defer></script>{% endblock %}

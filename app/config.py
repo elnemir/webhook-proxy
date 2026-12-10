@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     target_url: str = "http://localhost:9000/webhook"
+    public_base_url: str = ""
     admin_password: SecretStr = Field(min_length=1)
     admin_cookie_secure: bool = True
     secret_path: SecretStr = SecretStr("")
@@ -55,6 +56,18 @@ class Settings(BaseSettings):
     @classmethod
     def check_target(cls, value: str) -> str:
         return validate_target(value)
+
+
+    @field_validator("public_base_url")
+    @classmethod
+    def check_public_base_url(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            return ""
+        url = httpx.URL(validate_target(value))
+        if url.raw_path != b"/":
+            raise ValueError("PUBLIC_BASE_URL должен содержать только схему, домен и при необходимости порт")
+        return str(url).removesuffix("/")
 
 
 @lru_cache

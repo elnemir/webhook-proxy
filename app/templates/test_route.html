@@ -1,0 +1,91 @@
+{% extends 'base.html' %}
+{% from '_ui.html' import arrow, csrf, heading %}
+{% set test_title = 'Повторить запрос' if replay else 'Тестовый запрос' %}
+{% block title %}{{ test_title }}{% endblock %}
+{% block content %}
+<a class="button back-link" href="{{ back_url }}">{{ arrow('‹') }} {{ 'К исходной записи' if replay else 'К маршрутам' }}</a>
+{{ heading(test_title, 'Проверьте и при необходимости измените параметры перед отправкой.' if replay else 'Выберите метод и проверьте, как сохранённый вебхук отвечает на ваш запрос.') }}
+
+<section class="panel form-panel" aria-label="Параметры тестового запроса">
+  <dl class="test-route-meta">
+    <dt>Публичный URL</dt>
+    <dd><code>{{ public_url }}</code></dd>
+    <dt>Целевой URL</dt>
+    <dd>{% if target_url %}<code>{{ target_url }}</code>{% else %}Недоступен{% endif %}</dd>
+    {% if replay and replay.previous_target %}
+    <dt>Целевой URL в истории</dt>
+    <dd><code>{{ replay.previous_target }}</code></dd>
+    {% endif %}
+  </dl>
+  {% if replay and replay.unavailable %}
+  <p class="field-error" role="alert">{{ replay.unavailable }}</p>
+  {% elif replay and replay.previous_target %}
+  <p class="field-hint">Текущий адрес отличается от адреса в истории. Повтор уйдёт на текущий адрес.</p>
+  {% endif %}
+  {% if template_saved %}
+  <p class="form-notice" role="status">Шаблон сохранён для этого маршрута.</p>
+  {% elif has_template %}
+  <p class="field-hint">У этого маршрута есть сохранённый шаблон тестового запроса.</p>
+  {% endif %}
+  <form class="form-stack" method="post" action="{{ action }}">
+    {{ csrf(csrf_token) }}
+    {% if replay %}<input type="hidden" name="target_version" value="{{ replay.target_version }}">{% endif %}
+    {% if error and not error_field %}<p role="alert" class="field-error">{{ error }}</p>{% endif %}
+    <div class="field test-method">
+      <label for="method">HTTP-метод</label>
+      <input id="method" name="method" list="test-methods" value="{{ fields.method }}" maxlength="32" required
+        {% if error_field == 'method' %}aria-invalid="true" aria-describedby="method-error"{% endif %}>
+      <datalist id="test-methods">
+        {% for method in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS') %}<option value="{{ method }}">{% endfor %}
+      </datalist>
+      {% if error_field == 'method' %}<p class="field-error" id="method-error" role="alert">{{ error }}</p>{% endif %}
+    </div>
+    <div class="field">
+      <label for="headers">Заголовки</label>
+      <textarea class="mono-input" id="headers" name="headers" rows="4" spellcheck="false"
+        aria-describedby="headers-help{% if error_field == 'headers' %} headers-error{% endif %}"
+        {% if error_field == 'headers' %}aria-invalid="true"{% endif %}>
+{{ fields.headers }}</textarea>
+      <p class="field-hint" id="headers-help">По одному «Имя: значение» на строку. Имена могут повторяться.
+        {% if replay and replay.omitted_headers %}В истории скрыты значения {{ replay.omitted_headers | join(', ') }}. При необходимости добавьте их вручную.{% endif %}
+      </p>
+      {% if error_field == 'headers' %}<p class="field-error" id="headers-error" role="alert">{{ error }}</p>{% endif %}
+    </div>
+    <div class="field test-method">
+      <label for="body_mode">Формат тела</label>
+      <div class="select"><select id="body_mode" name="body_mode"
+        {% if error_field == 'body_mode' %}aria-invalid="true" aria-describedby="body-mode-error"{% endif %}>
+        <option value="text"{% if fields.body_mode == 'text' %} selected{% endif %}>UTF-8</option>
+        <option value="base64"{% if fields.body_mode == 'base64' %} selected{% endif %}>Base64</option>
+      </select></div>
+      {% if error_field == 'body_mode' %}<p class="field-error" id="body-mode-error" role="alert">{{ error }}</p>{% endif %}
+    </div>
+    <div class="field">
+      <label for="body">Тело запроса</label>
+      <textarea class="mono-input" id="body" name="body" rows="10" spellcheck="false"
+        aria-describedby="body-help{% if error_field == 'body' %} body-error{% endif %}"
+        {% if error_field == 'body' %}aria-invalid="true"{% endif %}>
+{{ fields.body }}</textarea>
+      <p class="field-hint" id="body-help">До 256 КиБ. В UTF-8 переводы строк отправляются как LF. Используйте Base64 для исходных байтов, включая бинарные данные или CRLF.</p>
+      {% if error_field == 'body' %}<p class="field-error" id="body-error" role="alert">{{ error }}</p>{% endif %}
+    </div>
+    {% if replay and replay.truncated %}
+    <div class="field">
+      <p id="partial-help" class="field-hint">В истории сохранено неполное тело. Вставьте полное тело или подтвердите отправку содержимого формы.</p>
+      <label class="checkbox-field">
+        <input type="checkbox" name="confirm_partial" value="1" required{% if replay.confirmed_partial %} checked{% endif %}
+          aria-describedby="partial-help{% if error_field == 'confirm_partial' %} partial-error{% endif %}"{% if error_field == 'confirm_partial' %} aria-invalid="true"{% endif %}>
+        Подтверждаю отправку тела из формы
+      </label>
+      {% if error_field == 'confirm_partial' %}<p id="partial-error" class="field-error" role="alert">{{ error }}</p>{% endif %}
+    </div>
+    {% endif %}
+    <div class="form-actions">
+      <button class="button button--primary" type="submit"{% if replay and replay.unavailable %} disabled{% endif %}>Отправить тестовый запрос</button>
+      {% if template_route_id and not (replay and replay.unavailable) %}
+      <button class="button" type="submit" name="action" value="save_template">Сохранить как шаблон</button>
+      {% endif %}
+    </div>
+  </form>
+</section>
+{% endblock %}
