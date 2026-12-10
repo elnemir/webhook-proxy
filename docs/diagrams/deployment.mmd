@@ -1,0 +1,12 @@
+flowchart LR
+    Client["Клиент и администратор"] --> TLS["TLS-прокси на публичном домене"]
+    TLS --> Host["Опубликованный порт хоста"]
+    DotEnv[".env на хосте"] --> Config["ENV контейнера"]
+    subgraph Container["Один контейнер Python 3.11"]
+        Host --> U["Uvicorn / LISTEN_PORT"]
+        Config --> U
+        U --> Service["FastAPI"]
+        Service --> Volume["/app/data/history.db"]
+    end
+    Volume --- Bind["./data на хосте"]
+    Service --> Upstream["HTTP(S) вебхук"]

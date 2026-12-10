@@ -1,0 +1,34 @@
+{% extends 'base.html' %}
+{% from '_ui.html' import arrow, badge, code_card, heading, status_badge %}
+{% block title %}Детали запроса{% endblock %}
+{% block content %}
+<a class="button back-link" href="{{ back_url }}">{{ arrow('‹') }} К истории</a>
+{{ heading('Детали запроса', row.time_text) }}
+
+<section class="panel request-summary" aria-label="Сведения о запросе">
+  <div class="label-group">
+    {{ badge(row.method, 'method') }}
+    {{ status_badge(row.response_status, phrase) }}
+    <code class="muted">{{ '%g' | format(row.duration_ms | round(1)) }} мс</code>
+  </div>
+  <p class="request-address"><code>{{ row.path }}{% if row.query %}?{{ row.query }}{% endif %}</code></p>
+  <dl>
+    <dt>Целевой URL</dt>
+    <dd><code>{{ row.target_url }}</code></dd>
+    {% if row.error %}
+    <div class="request-error"><dt>Ошибка</dt><dd><code>{{ row.error }}</code></dd></div>
+    {% endif %}
+  </dl>
+</section>
+<div class="exchange">
+  <div class="exchange-column">
+    {{ code_card('Входящие заголовки', pairs=row.request_headers) }}
+    {% if row.forwarded_headers is not none %}{{ code_card('Исходящие заголовки', pairs=row.forwarded_headers) }}{% endif %}
+    {{ code_card('Тело запроса', text=row.request_body_text, kind=row.request_body_kind, truncated=row.request_truncated) }}
+  </div>
+  <div class="exchange-column">
+    {{ code_card('Заголовки ответа', pairs=row.response_headers) }}
+    {{ code_card('Тело ответа', text=row.response_body_text, kind=row.response_body_kind, truncated=row.response_truncated) }}
+  </div>
+</div>
+{% endblock %}

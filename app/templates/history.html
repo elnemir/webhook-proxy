@@ -1,0 +1,87 @@
+{% extends 'base.html' %}
+{% from '_ui.html' import arrow, badge, csrf, heading, status_badge %}
+{% block title %}История запросов{% endblock %}
+{% block content %}
+{{ heading('История запросов', 'До 100 завершённых запросов. Время указано в UTC.') }}
+<div class="history-shortcut"><a class="button" href="/admin/settings">Маршруты {{ arrow('›') }}</a></div>
+
+<form class="history-filters" method="get" action="/admin">
+  <div class="field filter-path">
+    <label for="path"><span class="desktop-only">Поиск по пути</span><span class="mobile-only">Путь</span></label>
+    <input id="path" name="path" value="{{ filters.path }}" placeholder="Например, /hook" maxlength="1024">
+  </div>
+  <div class="field">
+    <label for="method">Метод</label>
+    <div class="select"><select id="method" name="method">
+      <option value="">Все методы</option>
+      {% for method in methods %}<option{% if filters.method == method %} selected{% endif %}>{{ method }}</option>{% endfor %}
+    </select></div>
+  </div>
+  <div class="field">
+    <label for="status">Статус</label>
+    <div class="select"><select id="status" name="status">
+      <option value="">Все статусы</option>
+      <optgroup label="Классы HTTP">
+        {% for group in range(1, 6) %}<option value="{{ group }}"{% if filters.status == group | string %} selected{% endif %}>{{ group }}xx</option>{% endfor %}
+      </optgroup>
+      {% if statuses %}
+      <optgroup label="Коды в истории">
+        {% for code in statuses %}<option{% if filters.status == code | string %} selected{% endif %}>{{ code }}</option>{% endfor %}
+      </optgroup>
+      {% endif %}
+    </select></div>
+  </div>
+  <button class="button filter-submit" type="submit">Применить</button>
+</form>
+
+<section class="panel data-panel" aria-labelledby="history-list-title">
+  <div class="panel-heading">
+    <div class="label-group"><h2 id="history-list-title">Запросы</h2>{{ badge(rows | length) }}</div>
+    {% if rows or detail_query %}
+    <details class="disclosure">
+      <summary class="button button--danger"><span class="desktop-only">Очистить историю</span><span class="mobile-only">Очистить</span></summary>
+      <form class="confirm-panel" method="post" action="/admin/clear">
+        {{ csrf(csrf_token) }}
+        <p>Будут удалены все записи истории, включая скрытые фильтрами.</p>
+        <button class="button button--danger" type="submit">Подтвердить очистку</button>
+      </form>
+    </details>
+    {% endif %}
+  </div>
+  {% if rows %}
+  <table class="data-table history-table" role="table" aria-labelledby="history-list-title">
+    <thead role="rowgroup">
+      <tr role="row">
+        <th scope="col" role="columnheader">Метод</th>
+        <th scope="col" role="columnheader">Путь</th>
+        <th scope="col" role="columnheader">Статус</th>
+        <th scope="col" role="columnheader">Длительность</th>
+        <th scope="col" role="columnheader">Время, UTC</th>
+      </tr>
+    </thead>
+    <tbody role="rowgroup">
+      {% for row in rows %}
+      <tr role="row">
+        <td role="cell" class="history-method">{{ badge(row.method, 'method') }}</td>
+        <td role="cell" class="history-path"><a href="/admin/history/{{ row.id }}{{ detail_query }}" class="request-link" aria-label="Детали запроса {{ row.method }} {{ row.path }}"><code>{{ row.path }}{% if row.query %}<wbr><span class="muted">?{{ row.query }}</span>{% endif %}</code></a></td>
+        <td role="cell" class="history-status">{{ status_badge(row.response_status) }}</td>
+        <td role="cell" class="history-duration"><code>{{ '%g' | format(row.duration_ms | round(1)) }} мс</code><span class="mobile-only row-arrow" aria-hidden="true">›</span></td>
+        <td role="cell" class="history-time"><time datetime="{{ row.time_iso }}" title="{{ row.time_text }}">{% if row.date_short != today %}{{ row.date_short }} · {% endif %}{{ row.clock }}<span class="mobile-only"> UTC</span></time><span class="desktop-only row-arrow" aria-hidden="true">›</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="list-footer desktop-only">Завершённых запросов в выборке — {{ rows | length }}</p>
+  {% else %}
+  <div class="empty-state">
+    {% if detail_query %}
+    <h3>По этим фильтрам ничего не найдено</h3>
+    <a class="button" href="/admin">Сбросить фильтры</a>
+    {% else %}
+    <h3>Запросов пока нет</h3>
+    <p>После первой доставки здесь появится запись запроса.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

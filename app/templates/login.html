@@ -1,0 +1,39 @@
+{% from '_ui.html' import brand, csrf, heading %}
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Вход в админку · Relay Proxy</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="login-page">
+  <header class="login-brand">
+    {{ brand() }}
+    <div class="login-intro">
+      <h2>Управление<br>вебхуком</h2>
+      <p>История доставки и настройка URL получателя в одной панели.</p>
+      <ol class="login-flow" aria-label="Путь вебхука">
+        <li><span>Входящий запрос</span><code>POST /hook/v1/msg</code></li>
+        <li><strong>Relay Proxy</strong><small>Ваш публичный адрес</small></li>
+        <li><span>Получатель</span><small>Целевой вебхук</small></li>
+      </ol>
+    </div>
+    <p class="login-protocol"><span aria-hidden="true"></span> HTTP(S) · вебхук-прокси</p>
+  </header>
+  <main class="login-main">
+    <section class="panel login-panel" aria-label="Вход в админку">
+      {{ heading('Вход в админку', 'Введите пароль администратора.') }}
+      <form class="form-stack" method="post" action="/admin/login">
+        {{ csrf(login_challenge) }}
+        <div class="field">
+          <label for="password">Пароль</label>
+          <input id="password" type="password" name="password" placeholder="Введите пароль" autocomplete="current-password" required{% if error %} aria-invalid="true" aria-describedby="login-error"{% endif %}>
+          {% if error %}<p class="field-error" id="login-error" role="alert">{{ error }}</p>{% endif %}
+        </div>
+        <button class="button button--primary" type="submit">Войти</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

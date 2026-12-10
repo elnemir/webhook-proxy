@@ -1,0 +1,22 @@
+flowchart TD
+    Start["HTTP-запрос"] --> Route{"Маршрут"}
+    Route -->|"/healthz"| Health["200 без пароля"]
+    Route -->|"POST /admin/login"| Login{"Лимит, CSRF и пароль"}
+    Login -->|"Проверка пройдена"| Cookie["Выдать подписанную cookie на 8 часов"]
+    Login -->|"Нет"| Form["Форма входа с ошибкой"]
+    Route -->|"/admin"| Session{"Подпись и срок cookie"}
+    Session -->|"Не прошли проверку"| Challenge["401 и форма входа"]
+    Session -->|"Сессия действительна"| Write{"Изменение данных?"}
+    Write -->|"Нет"| Read["HTML без кэширования"]
+    Write -->|"Да"| CSRF{"Токен формы действителен?"}
+    CSRF -->|"Нет"| Forbidden["403"]
+    CSRF -->|"Да"| DB[("Запись в SQLite или выход")]
+    Route -->|"Публичный путь"| Prefix{"Префикс подходит?"}
+    Prefix -->|"Нет"| Missing["404"]
+    Prefix -->|"Да"| Key{"X-Api-Key подходит?"}
+    Key -->|"Нет"| Unauthorized["401"]
+    Key -->|"Да"| Limit{"Есть лимит по IP?"}
+    Limit -->|"Исчерпан"| Many["429"]
+    Limit -->|"Есть остаток"| Mapping{"Путь разрешён маршрутизацией?"}
+    Mapping -->|"Нет"| Missing
+    Mapping -->|"Да"| Relay["Пересылка вебхуку"]

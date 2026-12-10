@@ -1,0 +1,7 @@
+{% extends 'base.html' %}
+{% from '_ui.html' import arrow, heading as page_heading %}
+{% block title %}{{ heading }}{% endblock %}
+{% block content %}
+<a class="button back-link" href="{{ back_url }}">{{ arrow('‹') }} {{ back_title }}</a>
+{{ page_heading(heading) }}
+{% endblock %}

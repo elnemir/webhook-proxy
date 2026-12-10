@@ -1,0 +1,47 @@
+{% extends 'base.html' %}
+{% from '_ui.html' import arrow, csrf, heading %}
+{% set route_title = 'Изменить маршрут' if route.id else 'Новый маршрут' %}
+{% block title %}{{ route_title }}{% endblock %}
+{% block content %}
+<a class="button back-link" href="/admin/settings">{{ arrow('‹') }} К маршрутам</a>
+{{ heading(route_title, 'Изменения применяются к новым запросам после сохранения.') }}
+
+<section class="panel form-panel" aria-label="Маршрут вебхука">
+  <form class="form-stack" method="post" action="{{ '/admin/settings/routes/' ~ route.id if route.id else '/admin/settings/routes/new' }}">
+    {{ csrf(csrf_token) }}
+    <div class="field">
+      <label for="path">Публичный путь</label>
+      <input class="mono-input" id="path" name="path" value="{{ route.path }}" placeholder="Например, /payments" maxlength="1024" required{% if error_field == 'path' %} aria-invalid="true" aria-describedby="path-error{% if prefix %} path-help{% endif %}"{% elif prefix %} aria-describedby="path-help"{% endif %}>
+      {% if error_field == 'path' %}<p class="field-error" id="path-error" role="alert">{{ error }}</p>{% endif %}
+      {% if prefix %}<p class="field-hint" id="path-help">Сервис добавит к введённому пути префикс из конфигурации.</p>{% endif %}
+    </div>
+    <div class="field">
+      <label for="target_url">Целевой URL</label>
+      <input class="mono-input" id="target_url" name="target_url" value="{{ route.target_url }}" placeholder="https://receiver.example/hooks/payments" maxlength="4096" inputmode="url" required{% if error_field == 'target_url' %} aria-invalid="true" aria-describedby="target-error"{% endif %}>
+      {% if error_field == 'target_url' %}<p class="field-error" id="target-error" role="alert">{{ error }}</p>{% endif %}
+    </div>
+    <div class="field">
+      <label for="enabled">Статус</label>
+      <div class="select"><select id="enabled" name="enabled"{% if error_field == 'enabled' %} aria-invalid="true" aria-describedby="enabled-error"{% endif %}>
+        <option value="1"{% if route.enabled %} selected{% endif %}>Включён</option>
+        <option value="0"{% if not route.enabled %} selected{% endif %}>Выключен · запросы получают 404</option>
+      </select></div>
+      {% if error_field == 'enabled' %}<p class="field-error" id="enabled-error" role="alert">{{ error }}</p>{% endif %}
+    </div>
+    <div class="form-actions"><button class="button button--primary" type="submit">Сохранить маршрут</button><a class="button" href="/admin/settings">Отмена</a></div>
+  </form>
+</section>
+{% if route.id %}
+<section class="panel form-panel delete-panel" aria-labelledby="delete-title">
+  <h2 id="delete-title">Удаление маршрута</h2>
+  <p class="muted">Если маршрут по умолчанию включён, после удаления этот путь начнёт вести на URL по умолчанию. Чтобы вернуть 404 для пути, выключите маршрут.</p>
+  <details class="disclosure">
+    <summary class="button button--danger">Удалить маршрут</summary>
+    <form class="confirm-panel" method="post" action="/admin/settings/routes/{{ route.id }}/delete">
+      {{ csrf(csrf_token) }}
+      <button class="button button--danger" type="submit">Подтвердить удаление</button>
+    </form>
+  </details>
+</section>
+{% endif %}
+{% endblock %}

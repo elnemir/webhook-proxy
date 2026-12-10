@@ -1,0 +1,34 @@
+sequenceDiagram
+    participant A as Браузер администратора
+    participant P as FastAPI / Jinja2
+    participant D as SQLite
+    A->>P: GET /admin без сессии
+    P-->>A: 401, HTML-форма и временная cookie
+    A->>P: POST /admin/login с паролем и токеном формы
+    P-->>A: 303 на /admin и подписанная cookie
+    A->>P: GET /admin с cookie и фильтрами
+    P->>D: Запрос метаданных истории
+    D-->>P: До 100 записей
+    P-->>A: HTML со списком
+    A->>P: GET /admin/history/id с cookie
+    P->>D: Запрос одной записи
+    P-->>A: HTML с входящими, исходящими и ответными заголовками, телами и ошибкой
+    A->>P: GET /admin/settings с cookie
+    P->>D: Чтение маршрутов и настроек по умолчанию
+    P-->>A: Список маршрутов, формы и токен сессии
+    A->>P: POST /admin/settings с cookie и токеном
+    alt URL и токен действительны
+        P->>D: UPSERT settings и COMMIT
+        P-->>A: 303 на страницу настроек
+    else Некорректный URL или токен
+        P-->>A: 400 или 403
+    end
+    opt Создание, изменение или удаление публичного пути
+        A->>P: POST /admin/settings/routes/... с cookie и токеном
+        P->>D: Изменение webhook_routes и COMMIT
+        P-->>A: 303 на список маршрутов
+    end
+    opt Выход
+        A->>P: POST /admin/logout с cookie и токеном
+        P-->>A: 303 на /admin/login и удаление cookie
+    end

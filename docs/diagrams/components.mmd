@@ -1,0 +1,11 @@
+flowchart LR
+    Client["Отправитель вебхука"] --> Server["Uvicorn / ASGI"]
+    Admin["Администратор"] --> Server
+    subgraph Container["Контейнер Docker"]
+        Server --> Proxy["FastAPI / публичный маршрут"]
+        Server --> Panel["FastAPI / Jinja2"]
+        Proxy --> Httpx["HTTPX"]
+        Proxy --> DB[("SQLite")]
+        Panel --> DB
+    end
+    Httpx --> Upstream["Целевой вебхук"]

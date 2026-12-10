@@ -1,0 +1,58 @@
+{% macro brand() -%}
+<div class="brand"><span class="brand-mark" aria-hidden="true">R</span><span>Relay Proxy</span></div>
+{%- endmacro %}
+
+{% macro heading(title, description='') -%}
+<div class="page-heading">
+  <h1>{{ title }}</h1>
+  {% if description %}<p>{{ description }}</p>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro badge(label, tone='neutral') -%}
+<span class="badge badge--{{ tone }}">{{ label }}</span>
+{%- endmacro %}
+
+{% macro status_badge(status, phrase='') -%}
+{{ badge((status ~ ' ' ~ phrase) if phrase else status,
+         'success' if 200 <= status < 300 else 'warning' if status == 429 or 300 <= status < 400 else 'error' if status >= 400 else 'neutral') }}
+{%- endmacro %}
+
+{% macro arrow(value) -%}
+<span class="glyph" aria-hidden="true">{{ value }}</span>
+{%- endmacro %}
+
+{% macro csrf(token) -%}
+<input type="hidden" name="csrf_token" value="{{ token }}">
+{%- endmacro %}
+
+{% macro code_card(title, text='', pairs=none, kind='', truncated=false) -%}
+{% if pairs is not none %}
+  {% set count = pairs | length %}
+  {% set kind = count ~ ' ' ~ ('поле' if count % 10 == 1 and count % 100 != 11 else 'поля' if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14) else 'полей') %}
+{% endif %}
+<section class="panel code-card">
+  <div class="code-card-heading">
+    <h2>{{ title }}</h2>
+    <div class="code-labels">
+      {% if kind %}{{ badge(kind) }}{% endif %}
+      {% if truncated %}{{ badge('Превью ограничено', 'warning') }}{% endif %}
+    </div>
+  </div>
+  {% if pairs %}
+  <ol class="code-block code-lines" aria-label="{{ title }}"{% if pairs | length > 18 %} tabindex="0"{% endif %}>
+    {% for name, value in pairs %}<li><code>{{ name }}: {{ value }}</code></li>{% endfor %}
+  </ol>
+  {% elif text %}
+    {% if text.count('\n') < 200 %}
+      <ol class="code-block code-lines" aria-label="{{ title }}"{% if text.count('\n') > 18 %} tabindex="0"{% endif %}>
+        {% for line in text.split('\n') %}<li><code>{{ line }}</code></li>{% endfor %}
+      </ol>
+    {% else %}
+      <pre class="code-block" tabindex="0"><code>{{ text }}</code></pre>
+    {% endif %}
+  {% else %}
+    <p class="code-block code-empty">{{ 'Превью недоступно' if truncated else 'Нет данных' }}</p>
+  {% endif %}
+</section>
+{%- endmacro %}

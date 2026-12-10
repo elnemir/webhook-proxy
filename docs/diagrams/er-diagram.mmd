@@ -1,0 +1,29 @@
+erDiagram
+    HISTORY {
+        INTEGER id PK
+        REAL timestamp "Индекс idx_history_timestamp"
+        TEXT method "Индекс idx_history_method"
+        TEXT path
+        TEXT query
+        TEXT request_headers "JSON"
+        TEXT forwarded_headers "JSON или NULL"
+        BLOB request_body
+        INTEGER request_truncated
+        INTEGER response_status "Индекс idx_history_status"
+        TEXT response_headers "JSON"
+        BLOB response_body
+        INTEGER response_truncated
+        REAL duration_ms
+        TEXT target_url
+        TEXT error "NULL при успешной передаче"
+    }
+    SETTINGS {
+        TEXT key PK
+        TEXT value
+    }
+    WEBHOOK_ROUTES {
+        INTEGER id PK
+        TEXT path UK "Публичный путь без SECRET_PATH"
+        TEXT target_url
+        INTEGER enabled "0 или 1"
+    }

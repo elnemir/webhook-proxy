@@ -1,0 +1,28 @@
+{% from '_ui.html' import arrow, brand, csrf %}
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Админка{% endblock %} · Relay Proxy</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="shell">
+  <a class="skip-link" href="#content">К содержимому</a>
+  <aside class="sidebar">
+    {{ brand() }}
+    {% set routes_page = request.url.path.startswith('/admin/settings') %}
+    <nav class="navigation" aria-label="Админка">
+      <a href="/admin" class="nav-link"{% if not routes_page %} aria-current="page"{% endif %}>{{ arrow('≡') }} История</a>
+      <a href="/admin/settings" class="nav-link"{% if routes_page %} aria-current="page"{% endif %}>{{ arrow('⊙') }} Настройки</a>
+    </nav>
+    <form class="logout-form" action="/admin/logout" method="post">
+      {{ csrf(csrf_token) }}
+      <button class="nav-link" type="submit">{{ arrow('↪') }} Выйти</button>
+    </form>
+  </aside>
+  <main class="workspace" id="content">
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

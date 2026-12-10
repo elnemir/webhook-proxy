@@ -1,0 +1,61 @@
+{% extends 'base.html' %}
+{% from '_ui.html' import badge, csrf, heading %}
+{% block title %}Маршруты вебхуков{% endblock %}
+{% block content %}
+<header class="page-header">
+  {{ heading('Маршруты вебхуков', 'Назначьте целевой URL для каждого публичного пути.') }}
+  <a class="button button--primary" href="/admin/settings/routes/new">Добавить маршрут</a>
+</header>
+
+<section class="panel data-panel" aria-labelledby="route-list-title">
+  <div class="panel-heading">
+    <div class="label-group"><h2 id="route-list-title">Публичные пути</h2>{{ badge(routes | length) }}</div>
+  </div>
+  {% if routes %}
+  <table class="data-table route-table" role="table" aria-labelledby="route-list-title">
+    <thead role="rowgroup">
+      <tr role="row">
+        <th scope="col" role="columnheader">Публичный путь</th>
+        <th scope="col" role="columnheader">Целевой URL</th>
+        <th scope="col" role="columnheader">Статус</th>
+        <th scope="col" role="columnheader"><span class="sr-only">Действия</span></th>
+      </tr>
+    </thead>
+    <tbody role="rowgroup">
+      {% for route in routes %}
+      {% set public_path = ('/' ~ prefix if prefix else '') ~ (route.path if route.path != '/' or not prefix else '') %}
+      <tr role="row">
+        <td role="cell" class="route-path"><code>{{ public_path }}</code></td>
+        <td role="cell" class="route-target"><code>{{ route.target_url }}</code></td>
+        <td role="cell" class="route-state">{{ badge('Включён' if route.enabled else 'Выключен', 'success' if route.enabled else 'neutral') }}</td>
+        <td role="cell" class="route-action"><a class="button" href="/admin/settings/routes/{{ route.id }}" aria-label="Изменить {{ public_path }}">Изменить</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="empty-state"><h3>Маршрутов пока нет</h3><p>Добавьте первый публичный путь и его целевой URL.</p></div>
+  {% endif %}
+</section>
+
+<section class="panel form-panel fallback-panel" aria-labelledby="fallback-title">
+  <h2 id="fallback-title">Маршрут по умолчанию</h2>
+  <p class="muted">Если публичного пути нет в списке, запрос может идти на URL по умолчанию или получить 404.</p>
+  <form class="form-stack" method="post" action="/admin/settings">
+    {{ csrf(csrf_token) }}
+    <div class="field">
+      <label for="fallback_mode">Незаданные пути</label>
+      <div class="select"><select id="fallback_mode" name="fallback_mode">
+        <option value="on"{% if fallback_enabled %} selected{% endif %}>Направлять на URL по умолчанию</option>
+        <option value="off"{% if not fallback_enabled %} selected{% endif %}>Возвращать 404</option>
+      </select></div>
+    </div>
+    <div class="field">
+      <label for="target_url">URL по умолчанию</label>
+      <input class="mono-input" id="target_url" name="target_url" value="{{ target }}" maxlength="4096" inputmode="url" required{% if error %} aria-invalid="true" aria-describedby="fallback-error"{% endif %}>
+      {% if error %}<p class="field-error" id="fallback-error" role="alert">{{ error }}</p>{% endif %}
+    </div>
+    <div class="form-actions"><button class="button button--primary" type="submit">Сохранить</button></div>
+  </form>
+</section>
+{% endblock %}

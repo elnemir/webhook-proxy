@@ -1,0 +1,10 @@
+flowchart LR
+    M["main.py"] --> A["admin.py"]
+    M --> C["config.py"]
+    M --> P["proxy.py"]
+    M --> D["db.py"]
+    A --> C
+    A --> T["templates/*.html"]
+    T --> S["static/style.css"]
+    Tests["tests/test_proxy.py"] --> M
+    Tests --> C
