@@ -29,10 +29,13 @@ erDiagram
         INTEGER enabled "0 или 1"
     }
     ROUTE_TEST_TEMPLATES {
-        INTEGER route_id PK, FK
+        INTEGER id PK
+        INTEGER route_id FK "Уникальная пара с name"
+        TEXT name "Уникальная пара с route_id"
         TEXT method
         TEXT headers
         TEXT body_mode
         TEXT body
+        INTEGER is_default "Один шаблон со значением 1 на маршрут"
     }
-    WEBHOOK_ROUTES ||--o| ROUTE_TEST_TEMPLATES : "имеет"
+    WEBHOOK_ROUTES ||--o{ ROUTE_TEST_TEMPLATES : "имеет"

@@ -7,6 +7,7 @@ import json
 import re
 import sqlite3
 from contextlib import asynccontextmanager
+from urllib.parse import urlencode
 
 import anyio
 import httpx
@@ -420,8 +421,8 @@ async def test_existing_database_without_route_table_keeps_default_target(tmp_pa
         db.create_route("/orders", "https://receiver.test/orders", True)
         route_id = db.routing_config("")["routes"][0]["id"]
         fields = {"method": "POST", "headers": "", "body_mode": "text", "body": "sample"}
-        assert db.save_test_template(route_id, fields)
-        assert db.test_template(route_id) == fields
+        template_id = db.save_test_template(route_id, "Пример", fields)
+        assert db.test_template_selection(route_id, template_id)[1] == fields | {"id": template_id, "name": "Пример"}
 
 
 async def test_generated_path_round_trip_and_rotation(tmp_path):
@@ -767,39 +768,421 @@ async def test_route_test_template_persists_per_route_and_never_sends_on_save(tm
         assert (await client.post(endpoint, data={"action": "save_template"})).status_code == 401
         assert (await sign_in(client)).status_code == 303
         token = await get_token(client, endpoint)
-        form = configured | {"action": "save_template", "csrf_token": token}
+        form = configured | {"action": "save_template", "csrf_token": token, "template_name": "Двоичный"}
         assert (await client.post(endpoint, data=form | {"csrf_token": "bad"})).status_code == 403
         result = await client.post(endpoint, data=form)
-        assert result.status_code == 303 and result.headers["location"] == endpoint + "?template_saved=1"
+        assert result.status_code == 303 and result.headers["location"] == endpoint + "?template_id=1&template_saved=1"
         assert sent == [] and db.list() == []
-        assert db.test_template(1) == configured and db.test_template(2) is None
+        original = configured | {"id": 1, "name": "Двоичный"}
+        assert db.test_template_selection(1, 1)[1] == original
+        assert db.test_template_selection(2, 1) == ([], None)
         loaded = await client.get(result.headers["location"])
-        assert "Шаблон сохранён" in loaded.text and 'value="PUT"' in loaded.text
+        assert "Шаблон «Двоичный» сохранён" in loaded.text and 'value="PUT"' in loaded.text
         other = await client.get("/admin/settings/routes/2/test")
         assert 'value="POST"' in other.text and configured["body"] not in other.text
+        assert (await client.get("/admin/settings/routes/2/test?template_id=1")).status_code == 404
+        assert (await client.post("/admin/settings/routes/2/test", data=form | {
+            "action": "update_template", "template_id": "1",
+        })).status_code == 404
 
         invalid = await client.post(endpoint, data=form | {"body": "???invalid"})
         assert invalid.status_code == 400
-        assert db.test_template(1) == configured and sent == []
+        assert (await client.post(endpoint, data=form | {"template_name": "  "})).status_code == 400
+        assert (await client.post(endpoint, data=form | {"template_name": "Двоичный "})).status_code == 409
+        assert db.test_template_selection(1, 1)[1] == original and sent == []
+
+        updated = {"method": "HEAD", "headers": "", "body_mode": "text", "body": ""}
+        second = await client.post(endpoint, data=form | updated | {"template_name": "Проверка", "template_id": "1"})
+        assert second.status_code == 303
+        choice = await client.get(second.headers["location"])
+        assert 'value="2" selected' in choice.text and 'value="HEAD"' in choice.text
+        assert "Двоичный" in choice.text and "Шаблон «Проверка» сохранён." in choice.text
+        assert 'value="POST"' in (await client.get(endpoint + "?template_id=0")).text
+        assert sent == [] and db.list() == []
 
     async with service(tmp_path, handler) as (client, db):
         assert (await sign_in(client)).status_code == 303
-        reopened = await client.get(endpoint)
+        reopened = await client.get(endpoint + "?template_id=1")
         assert configured["body"] in reopened.text
         assert "X-Repeat: A" in reopened.text and "X-Repeat: B" in reopened.text
         token = form_token(reopened)
-        result = await client.post(endpoint, data={"csrf_token": token})
+        result = await client.post(endpoint, data={"csrf_token": token, "template_id": "1"})
         assert result.status_code == 303
         assert sent[0].method == "PUT" and sent[0].content == binary
         assert sent[0].headers.get_list("x-repeat") == ["A", "B"]
 
-        updated = {"method": "HEAD", "headers": "", "body_mode": "text", "body": ""}
-        assert (await client.post(endpoint, data=updated | {"csrf_token": token, "action": "save_template"})).status_code == 303
-        assert db.test_template(1) == updated and len(sent) == 1
+        edit_form = updated | {"csrf_token": token, "action": "update_template", "template_id": "1"}
+        assert (await client.post(endpoint, data=edit_form | {"template_name": "Проверка"})).status_code == 409
+        assert db.test_template_selection(1, 1)[1] == original
+        assert (await client.post(endpoint, data=edit_form | {"template_name": "Переименован"})).status_code == 303
+        assert db.test_template_selection(1, 1)[1] == updated | {"id": 1, "name": "Переименован"}
+        assert db.test_template_selection(1, 2)[1] == updated | {"id": 2, "name": "Проверка"}
+        assert len(sent) == 1
         db.update_route(1, "/renamed", "https://receiver.test/renamed", True)
-        assert db.test_template(1) == updated
+        assert len(db.test_template_selection(1, 0)[0]) == 2
         db.delete_route(1)
-        assert db.test_template(1) is None and db.get(1)["request_body"] == binary
+        assert db.test_template_selection(1, 1) == ([], None) and db.get(1)["request_body"] == binary
+
+
+async def test_delete_selected_template_requires_auth_and_preserves_other_templates(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return response(200, b"ack")
+
+    async with service(tmp_path, handler) as (client, db):
+        db.create_route("/orders", "https://receiver.test/orders", True)
+        db.create_route("/payments", "https://receiver.test/payments", True)
+        fields = {"method": "PUT", "headers": "", "body_mode": "text", "body": "sample"}
+        first = db.save_test_template(1, "Первый", fields)
+        second = db.save_test_template(1, "Выбранный", fields)
+        other = db.save_test_template(2, "Другой маршрут", fields)
+        url = "/admin/settings/routes/1/test"
+        form = {"template_id": str(second), "action": "delete_template"}
+        assert (await client.post(url, data=form)).status_code == 401
+        assert (await sign_in(client)).status_code == 303
+        selected = await client.get(f"{url}?template_id={second}")
+        assert "Удалить шаблон «Выбранный»?" in selected.text
+        assert "Подтвердить удаление" in selected.text
+        assert (await client.post(url, data=form | {"csrf_token": "bad"})).status_code == 403
+        confirmed = form | {"csrf_token": form_token(selected)}
+        assert (await client.post(url, data={
+            "action": "delete_template", "csrf_token": confirmed["csrf_token"],
+        })).status_code == 400
+        assert (await client.post(url, data=confirmed | {"template_id": "0"})).status_code == 400
+        assert (await client.post(url, data=confirmed | {"template_id": str(other)})).status_code == 404
+        assert db.test_template_selection(1, second)[1]["name"] == "Выбранный"
+
+        deleted = await client.post(url, data=confirmed)
+        assert deleted.status_code == 303 and deleted.headers["location"] == url + "?template_id=0&template_deleted=1"
+        page = await client.get(deleted.headers["location"])
+        assert "Шаблон удалён." in page.text and "Подтвердить удаление" not in page.text
+        assert 'value="0" selected>Без шаблона' in page.text and 'value="POST"' in page.text
+        assert db.test_template_selection(1, second) == ([{"id": first, "name": "Первый", "is_default": 0}], None)
+        assert db.test_template_selection(2, other)[1]["name"] == "Другой маршрут"
+        assert (await client.post(url, data=confirmed)).status_code == 404
+        assert seen == [] and db.list() == []
+
+
+async def test_default_template_can_be_switched_cleared_and_deleted_per_route(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return response(200, b"ack")
+
+    async with service(tmp_path, handler) as (client, db):
+        db.create_route("/orders", "https://receiver.test/orders", True)
+        db.create_route("/payments", "https://receiver.test/payments", True)
+        fields = {"method": "PUT", "headers": "X-Case: order", "body_mode": "base64", "body": "AA=="}
+        first = db.save_test_template(1, "Первый", fields)
+        second = db.save_test_template(1, "Повторный", fields | {"method": "PATCH", "body": "/w=="})
+        other = db.save_test_template(2, "Оплата", fields | {"method": "DELETE"})
+        endpoint = "/admin/settings/routes/1/test"
+        requested = {"template_id": str(second), "action": "set_default_template"}
+        assert (await client.post(endpoint, data=requested)).status_code == 401
+        assert (await sign_in(client)).status_code == 303
+        blank = await client.get(endpoint)
+        assert 'value="0" selected>Без шаблона' in blank.text
+        assert (await client.post(endpoint, data=requested | {"csrf_token": "bad"})).status_code == 403
+        form = requested | {"csrf_token": form_token(blank)}
+        assert (await client.post(endpoint, data=form | {"template_id": "0"})).status_code == 400
+        saved = await client.post(endpoint, data=form)
+        assert saved.status_code == 303
+        assert "Шаблон «Повторный» назначен по умолчанию" in (await client.get(saved.headers["location"])).text
+        loaded = await client.get(endpoint)
+        assert 'value="2" selected>Повторный · по умолчанию' in loaded.text
+        assert 'value="PATCH"' in loaded.text and "X-Case: order" in loaded.text and "/w==" in loaded.text
+        assert 'value="base64" selected' in loaded.text
+        assert 'value="1" selected>Первый' in (await client.get(f"{endpoint}?template_id={first}")).text
+        assert 'value="0" selected>Без шаблона' in (await client.get(endpoint + "?template_id=0")).text
+        assert (await client.post(endpoint, data=form | {"template_id": str(other)})).status_code == 404
+        assert db.test_template_selection(1, None)[1]["id"] == second
+
+        other_endpoint = "/admin/settings/routes/2/test"
+        assert (await client.post(other_endpoint, data=form | {"template_id": str(other)})).status_code == 303
+        assert (await client.post(endpoint, data=form | {"template_id": str(first)})).status_code == 303
+        assert [row["is_default"] for row in db.test_template_selection(1, 0)[0]] == [1, 0]
+        assert 'value="DELETE"' in (await client.get(other_endpoint)).text
+        assert seen == [] and db.list() == []
+
+    async with service(tmp_path, handler) as (client, db):
+        assert (await sign_in(client)).status_code == 303
+        loaded = await client.get(endpoint)
+        assert 'value="1" selected>Первый · по умолчанию' in loaded.text
+        clear_form = {"template_id": str(first), "action": "clear_default_template", "csrf_token": form_token(loaded)}
+        cleared = await client.post(endpoint, data=clear_form)
+        assert cleared.status_code == 303
+        assert "Шаблон больше не используется по умолчанию" in (await client.get(cleared.headers["location"])).text
+        assert 'value="0" selected>Без шаблона' in (await client.get(endpoint)).text
+        assert (await client.post(endpoint, data=clear_form | {"action": "set_default_template"})).status_code == 303
+        assert (await client.post(endpoint, data=clear_form | {"action": "delete_template"})).status_code == 303
+        assert db.test_template_selection(1, None) == ([{"id": second, "name": "Повторный", "is_default": 0}], None)
+        assert db.test_template_selection(2, None)[1]["id"] == other
+        assert seen == [] and db.list() == []
+
+
+async def test_template_json_round_trip_between_routes_preserves_payload_and_destination_default(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return response(201, b"ack")
+
+    async with service(tmp_path, handler) as (client, db):
+        for path in ("/source", "/destination", "/empty"):
+            db.create_route(path, f"https://receiver.test{path}", True)
+        binary = {"method": "PATCH", "headers": "X-Repeat: A\nX-Repeat: B\nAuthorization: Bearer synthetic",
+                  "body_mode": "base64", "body": "AP8NCg=="}
+        text = {"method": "POST", "headers": "Content-Type: application/json", "body_mode": "text",
+                "body": '{"событие":"Оплата"}\n'}
+        source_id = db.save_test_template(1, "Оплата", binary)
+        db.save_test_template(1, "Уведомление", text)
+        assert db.set_default_test_template(1, source_id, enabled=True)
+        destination_id = db.save_test_template(2, "Оплата", text)
+        db.save_test_template(2, "Оплата (2)", text)
+        assert db.set_default_test_template(2, destination_id, enabled=True)
+
+        export = "/admin/settings/routes/1/templates/export"
+        destination = "/admin/settings/routes/2/templates/import"
+        assert (await client.get(export)).status_code == 401
+        assert (await client.post(destination, files={"file": ("sample.json", b"{}")})).status_code == 401
+        assert (await sign_in(client)).status_code == 303
+        downloaded = await client.get(export)
+        assert downloaded.status_code == 200 and downloaded.headers["content-type"] == "application/json"
+        assert downloaded.headers["cache-control"] == "no-store"
+        assert downloaded.headers["content-disposition"] == 'attachment; filename="relay-templates-1.json"'
+        expected = [{"name": "Оплата", **binary, "is_default": True},
+                    {"name": "Уведомление", **text, "is_default": False}]
+        assert downloaded.json() == {"version": 1, "templates": expected}
+        single = await client.get(export + f"?template_id={source_id}")
+        assert single.json() == {"version": 1, "templates": expected[:1]}
+        assert (await client.get(export + f"?template_id={destination_id}")).status_code == 404
+
+        token = await get_token(client, destination)
+        files = {"file": ("relay-templates.json", downloaded.content, "application/json")}
+        assert (await client.post(destination, data={"csrf_token": "bad"}, files=files)).status_code == 403
+        imported = await client.post(destination, data={"csrf_token": token}, files=files)
+        assert imported.status_code == 303 and imported.headers["location"].endswith("?imported=2&renamed=1")
+        status = await client.get(imported.headers["location"])
+        assert "Импортировано шаблонов: 2." in status.text and "Переименовано: 1." in status.text
+        assert db.test_template_selection(2, None)[1]["id"] == destination_id
+        copied = (await client.get("/admin/settings/routes/2/templates/export")).json()["templates"]
+        assert copied == [{"name": "Оплата", **text, "is_default": True},
+                          {"name": "Оплата (2)", **text, "is_default": False},
+                          {"name": "Оплата (3)", **binary, "is_default": False}, expected[1]]
+        blank_import = "/admin/settings/routes/3/templates/import"
+        assert (await client.post(blank_import, data={"csrf_token": token}, files=files)).status_code == 303
+        assert (await client.get("/admin/settings/routes/3/templates/export")).json()["templates"] == expected
+        assert seen == [] and db.list() == []
+
+        template = next(row for row in db.test_template_selection(2, 0)[0] if row["name"] == "Оплата (3)")
+        tested = await client.post("/admin/settings/routes/2/test",
+                                   data={"csrf_token": token, "template_id": str(template["id"])})
+        assert tested.status_code == 303
+        assert seen[0].url.path == "/destination" and seen[0].content == b"\x00\xff\r\n"
+        assert seen[0].headers.get_list("x-repeat") == ["A", "B"]
+        assert seen[0].headers["authorization"] == "Bearer synthetic"
+
+
+async def test_copy_selected_template_between_routes_without_export_or_sending(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return response(201, b"ack")
+
+    async with service(tmp_path, handler) as (client, db):
+        db.create_route("/orders", "https://receiver.test/orders", True)
+        db.create_route("/payments", "https://receiver.test/payments", True)
+        db.create_route("/paused", "https://receiver.test/paused", False)
+        fields = {"method": "PUT", "headers": "X-Repeat: A\nX-Repeat: B\nAuthorization: Bearer synthetic",
+                  "body_mode": "base64", "body": "AP8NCg=="}
+        source_id = db.save_test_template(1, "Оплата", fields)
+        db.save_test_template(1, "Другой шаблон", fields)
+        assert db.set_default_test_template(1, source_id, enabled=True)
+        dest_id = db.save_test_template(2, "Оплата", fields | {"body": "AA=="})
+        db.save_test_template(2, "Оплата (2)", fields)
+        assert db.set_default_test_template(2, dest_id, enabled=True)
+        url = f"/admin/settings/routes/1/templates/{source_id}/copy"
+
+        assert (await client.get(url)).status_code == 401
+        assert (await client.post(url, data={"destination_id": "2"})).status_code == 401
+        assert (await sign_in(client)).status_code == 303
+        test = await client.get("/admin/settings/routes/1/test")
+        assert f'href="{url}">Скопировать в другой маршрут' in test.text
+        page = await client.get(url)
+        assert page.status_code == 200 and f'name="template_ids" value="{source_id}" checked' in page.text
+        assert "<span>Оплата · по умолчанию</span>" in page.text
+        assert 'value="1">/orders' not in page.text
+        assert 'value="2">/payments' in page.text and 'value="3">/paused · выключен' in page.text
+        assert fields["body"] not in page.text and fields["headers"] not in page.text
+        form = {"csrf_token": form_token(page), "destination_id": "2"}
+        assert (await client.post(url, data=form | {"csrf_token": "bad"})).status_code == 403
+        assert (await client.post(url, data=form | {"destination_id": "1"})).status_code == 400
+        assert (await client.post(url, data=form | {"destination_id": "9223372036854775808"})).status_code == 400
+        assert (await client.post(url, data=form | {"destination_id": "999"})).status_code == 404
+        wrong_source = f"/admin/settings/routes/1/templates/{dest_id}/copy"
+        assert (await client.get(wrong_source)).status_code == 404
+        assert (await client.post(wrong_source, data=form)).status_code == 404
+        assert seen == [] and len(db.test_template_selection(2, 0)[0]) == 2
+
+        result = await client.post(url, data=form)
+        assert result.status_code == 303 and result.headers["location"].startswith("/admin/settings/routes/2/test?")
+        loaded = await client.get(result.headers["location"])
+        assert "Шаблон «Оплата (3)» скопирован в этот маршрут." in loaded.text
+        copied = db.test_template_selection(2, 0)[0][-1]
+        assert copied["name"] == "Оплата (3)" and not copied["is_default"]
+        assert db.test_template_selection(2, copied["id"])[1] == fields | {"id": copied["id"], "name": copied["name"]}
+        assert db.test_template_selection(1, None)[1] == fields | {"id": source_id, "name": "Оплата"}
+        assert db.test_template_selection(2, None)[1]["id"] == dest_id
+        assert len(db.test_template_selection(1, 0)[0]) == 2
+
+        result = await client.post(url, data=form | {"destination_id": "3"})
+        assert result.status_code == 303 and result.headers["location"] == "/admin/settings/routes/3?template_copied=1"
+        assert "Шаблон скопирован в этот маршрут." in (await client.get(result.headers["location"])).text
+        choices, selected = db.test_template_selection(3, None)
+        assert choices[0]["name"] == "Оплата" and selected is None
+        assert seen == [] and db.list() == []
+
+        sent = await client.post("/admin/settings/routes/2/test",
+                                 data={"csrf_token": form["csrf_token"], "template_id": str(copied["id"])})
+        assert sent.status_code == 303
+        assert seen[0].url.path == "/payments" and seen[0].content == b"\x00\xff\r\n"
+        assert seen[0].headers.get_list("x-repeat") == ["A", "B"]
+        assert seen[0].headers["authorization"] == "Bearer synthetic"
+
+
+async def test_bulk_copy_selected_and_all_templates_is_atomic(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return response(201)
+
+    async with service(tmp_path, handler) as (client, db):
+        for path, enabled in (("/source", True), ("/selected", True), ("/all", False)):
+            db.create_route(path, f"https://receiver.test{path}", enabled)
+        binary = {"method": "PUT", "headers": "X-Dup: one\nX-Dup: two", "body_mode": "base64", "body": "AP8NCg=="}
+        text = {"method": "PATCH", "headers": "Content-Type: text/plain", "body_mode": "text", "body": "строка"}
+        first = db.save_test_template(1, "Оплата", binary)
+        second = db.save_test_template(1, "Оплата (2)", text)
+        third = db.save_test_template(1, "Уведомление", text)
+        foreign = db.save_test_template(2, "Оплата", text)
+        assert db.set_default_test_template(2, foreign, enabled=True)
+        assert db.set_default_test_template(1, first, enabled=True)
+        assert (await sign_in(client)).status_code == 303
+        url = "/admin/settings/routes/1/templates/copy"
+        token = await get_token(client, url)
+        source_form = await client.get("/admin/settings/routes/1/test?template_id=0")
+        assert f'href="{url}">Скопировать в другой маршрут' in source_form.text
+
+        def submission(scope, destination, selection=(), **override):
+            fields = {"csrf_token": token, "destination_id": str(destination), "scope": scope, **override}
+            values = list(fields.items()) + [("template_ids", str(item)) for item in selection]
+            return urlencode(values)
+
+        async def submit(body):
+            return await client.post(url, content=body,
+                                     headers={"Content-Type": "application/x-www-form-urlencoded"})
+
+        assert (await submit(submission("selected", 2))).status_code == 400
+        assert (await submit(submission("all", 2, csrf_token="bad"))).status_code == 403
+        assert (await submit(submission("selected", 2, [first, foreign]))).status_code == 404
+        assert (await submit(submission("selected", 2, [first, 999]))).status_code == 404
+        assert db.test_template_selection(2, 0)[0] == [{"id": foreign, "name": "Оплата", "is_default": 1}]
+
+        selected = await submit(submission("selected", 2, [second, first, first]))
+        assert selected.status_code == 303
+        landing = await client.get(selected.headers["location"])
+        assert "Шаблонов скопировано: 2." in landing.text and 'value="PUT"' in landing.text
+        choices = db.test_template_selection(2, 0)[0]
+        assert [row["name"] for row in choices] == ["Оплата", "Оплата (3)", "Оплата (2)"]
+        assert db.test_template_selection(2, choices[1]["id"])[1] == binary | {"id": choices[1]["id"], "name": "Оплата (3)"}
+        assert db.test_template_selection(2, choices[2]["id"])[1] == text | {"id": choices[2]["id"], "name": "Оплата (2)"}
+        assert db.test_template_selection(2, None)[1]["id"] == foreign
+
+        everything = await submit(submission("all", 3, [first]))
+        assert everything.status_code == 303
+        assert everything.headers["location"] == "/admin/settings/routes/3?templates_copied=3"
+        assert "Шаблонов скопировано: 3." in (await client.get(everything.headers["location"])).text
+        assert [item["name"] for item in db.test_template_selection(3, 0)[0]] == ["Оплата", "Оплата (2)", "Уведомление"]
+        assert db.test_template_selection(3, None)[1] is None
+        assert db.test_template_selection(1, None)[1]["id"] == first
+        assert db.test_template_selection(1, third)[1]["body"] == text["body"]
+        assert seen == [] and db.list() == []
+
+
+async def test_invalid_template_import_is_atomic_and_upload_size_is_bounded(tmp_path):
+    async with service(tmp_path, lambda request: response(200)) as (client, db):
+        db.create_route("/orders", "https://receiver.test/orders", False)
+        endpoint = "/admin/settings/routes/1/templates/import"
+        assert (await sign_in(client)).status_code == 303
+        token = await get_token(client, endpoint)
+
+        async def upload(content):
+            return await client.post(endpoint, data={"csrf_token": token}, files={"file": ("file.json", content)})
+
+        valid = {"name": "Пример", "method": "POST", "headers": "", "body_mode": "text", "body": "test"}
+        invalid = valid | {"name": "Второй", "body_mode": "base64", "body": "???"}
+        result = await upload(json.dumps({"version": 1, "templates": [valid, invalid]}).encode())
+        assert result.status_code == 400 and "Шаблон №2" in result.text
+        assert db.test_template_selection(1, 0) == ([], None)
+        assert (await upload(b'{"version":2,"templates":[]}')).status_code == 400
+        assert (await upload(b'{"version":1,"version":1,"templates":[]}')).status_code == 400
+        assert (await upload(b"[" * 1500)).status_code == 400
+        assert (await upload(b"x" * (admin.MAX_TEMPLATE_FILE_BYTES + 1))).status_code == 413
+        assert (await upload(b"x" * (admin.MAX_TEMPLATE_FILE_BYTES + 2 * admin.MAX_FORM_BYTES))).status_code == 413
+        assert db.test_template_selection(1, 0) == ([], None)
+        assert (await upload(json.dumps({"version": 1, "templates": [valid]}).encode())).status_code == 303
+        assert db.test_template_selection(1, 0)[0][0]["name"] == "Пример"
+
+
+async def test_migrate_named_test_templates_keeps_previous_automatic_selection(tmp_path):
+    async with service(tmp_path, lambda request: response(200)) as (_, db):
+        db.create_route("/orders", "https://receiver.test/orders", True)
+        db.create_route("/payments", "https://receiver.test/payments", True)
+        fields = {"method": "GET", "headers": "", "body_mode": "text", "body": ""}
+        first = db.save_test_template(1, "Первый", fields)
+        db.save_test_template(1, "Второй", fields)
+        other = db.save_test_template(2, "Оплата", fields)
+    with sqlite3.connect(tmp_path / "history.db") as connection:
+        connection.execute("DROP INDEX idx_route_test_templates_default")
+        connection.execute("ALTER TABLE route_test_templates DROP COLUMN is_default")
+
+    async with service(tmp_path, lambda request: response(200)) as (_, db):
+        assert db.test_template_selection(1, None)[1] == fields | {"id": first, "name": "Первый"}
+        assert db.test_template_selection(2, None)[1]["id"] == other
+        assert db.set_default_test_template(1, first, enabled=False)
+    async with service(tmp_path, lambda request: response(200)) as (_, db):
+        assert db.test_template_selection(1, None)[1] is None
+        assert db.test_template_selection(2, None)[1]["id"] == other
+
+
+async def test_migrate_single_test_template_without_losing_saved_request(tmp_path):
+    async with service(tmp_path, lambda request: response(200)) as (_, db):
+        db.create_route("/orders", "https://receiver.test/orders", True)
+    with sqlite3.connect(tmp_path / "history.db") as connection:
+        connection.execute("DROP TABLE route_test_templates")
+        connection.execute(
+            """CREATE TABLE route_test_templates (
+            route_id INTEGER PRIMARY KEY REFERENCES webhook_routes(id) ON DELETE CASCADE,
+            method TEXT, headers TEXT, body_mode TEXT, body TEXT)"""
+        )
+        connection.execute(
+            "INSERT INTO route_test_templates VALUES (1, 'PATCH', 'X-Action: save', 'base64', 'AA==')"
+        )
+
+    for _ in range(2):
+        async with service(tmp_path, lambda request: response(200)) as (client, db):
+            assert db.test_template_selection(1, None) == ([{"id": 1, "name": "Основной", "is_default": 1}], {
+                "id": 1, "name": "Основной", "method": "PATCH", "headers": "X-Action: save",
+                "body_mode": "base64", "body": "AA==",
+            })
+            assert (await sign_in(client)).status_code == 303
+            page = await client.get("/admin/settings/routes/1/test")
+            assert 'value="1" selected>Основной · по умолчанию' in page.text and "AA==" in page.text
 
 
 async def test_replay_can_save_to_matching_route_without_sending_or_storing_query(tmp_path):
@@ -817,22 +1200,31 @@ async def test_replay_can_save_to_matching_route_without_sending_or_storing_quer
 
         endpoint = "/admin/history/1/replay"
         draft = await client.get(endpoint)
-        assert "Сохранить как шаблон" in draft.text
+        assert "Сохранить новый шаблон" in draft.text
         form = {
             "csrf_token": form_token(draft), "target_version": re.search(r'name="target_version" value="([^"]+)"', draft.text)[1],
             "method": "PATCH", "headers": "Content-Type: text/plain", "body_mode": "text", "body": "from history",
         }
-        saved = await client.post(endpoint, data=form | {"action": "save_template"})
-        assert saved.status_code == 200 and "Шаблон сохранён" in saved.text
-        assert len(seen) == 2 and "event=one" in saved.text
-        assert db.test_template(1) == {"method": "PATCH", "headers": "Content-Type: text/plain",
-                                       "body_mode": "text", "body": "from history"}
+        saved = await client.post(endpoint, data=form | {"action": "save_template", "template_name": "Из истории"})
+        assert saved.status_code == 303
+        selected = await client.get(saved.headers["location"])
+        assert "Шаблон «Из истории» сохранён" in selected.text
+        assert len(seen) == 2 and "event=one" in selected.text
+        assert "original" in (await client.get(endpoint + "?template_id=0")).text
+        assert db.test_template_selection(1, 1)[1] == {
+            "id": 1, "name": "Из истории", "method": "PATCH", "headers": "Content-Type: text/plain",
+            "body_mode": "text", "body": "from history",
+        }
 
         endpoint = "/admin/settings/routes/1/test"
-        assert (await client.post(endpoint, data={"csrf_token": form["csrf_token"]})).status_code == 303
+        assert db.set_default_test_template(1, 1, enabled=True)
+        historical = await client.get("/admin/history/1/replay")
+        assert 'value="0" selected>Данные из истории' in historical.text and "original" in historical.text
+        assert "Сделать шаблоном по умолчанию" not in selected.text
+        assert (await client.post(endpoint, data={"csrf_token": form["csrf_token"], "template_id": "1"})).status_code == 303
         assert str(seen[2].url) == "https://receiver.test/orders" and seen[2].content == b"from history"
         fallback = await client.get("/admin/history/2/replay")
-        assert "Сохранить как шаблон" not in fallback.text
+        assert "Сохранить новый шаблон" not in fallback.text
         fallback_form = {
             "csrf_token": form_token(fallback),
             "target_version": re.search(r'name="target_version" value="([^"]+)"', fallback.text)[1],
@@ -840,3 +1232,15 @@ async def test_replay_can_save_to_matching_route_without_sending_or_storing_quer
         }
         assert (await client.post("/admin/history/2/replay", data=fallback_form)).status_code == 409
         assert len(seen) == 3
+        replay_url = "/admin/history/1/replay"
+        replay_delete = {
+            "csrf_token": form_token(selected), "target_version": form["target_version"],
+            "action": "delete_template", "template_id": "1",
+        }
+        assert (await client.post(replay_url, data=replay_delete | {"target_version": "stale"})).status_code == 409
+        result = await client.post(replay_url, data=replay_delete)
+        assert result.status_code == 303
+        returned = await client.get(result.headers["location"])
+        assert "Шаблон удалён." in returned.text and "original" in returned.text and "event=one" in returned.text
+        assert db.test_template_selection(1, 0) == ([], None)
+        assert len(seen) == 3 and db.get(1)["request_body"] == b"original"

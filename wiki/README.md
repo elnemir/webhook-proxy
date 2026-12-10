@@ -19,3 +19,15 @@
 [Повтор запроса из истории](sessions/2026-12-10-replay-webhook-from-history.md)
 
 [Шаблоны тестовых запросов](sessions/2026-12-10-route-test-templates.md)
+
+[Именованные шаблоны тестовых запросов](sessions/2026-12-10-named-route-test-templates.md)
+
+[Удаление тестового шаблона](sessions/2026-12-10-delete-route-test-template.md)
+
+[Шаблон по умолчанию для маршрута](sessions/2026-12-10-default-route-test-template.md)
+
+[Перенос шаблонов между маршрутами](sessions/2026-12-10-route-test-template-transfer.md)
+
+[Прямое копирование шаблона между маршрутами](sessions/2026-12-10-copy-route-test-template.md)
+
+[Копирование нескольких шаблонов между маршрутами](sessions/2026-12-10-bulk-copy-route-test-templates.md)

@@ -1,0 +1,55 @@
+{% extends 'base.html' %}
+{% from '_ui.html' import arrow, csrf, heading %}
+{% block title %}Копирование шаблонов{% endblock %}
+{% block content %}
+<a class="button back-link" href="{{ back_url }}">{{ arrow('‹') }} {{ 'К тестовому запросу' if source.enabled else 'К маршруту' }}</a>
+{{ heading('Копирование шаблонов') }}
+<section class="panel form-panel" aria-label="Копирование шаблонов">
+  <dl class="test-route-meta">
+    <dt>Исходный маршрут</dt>
+    <dd><code>{{ source.path }}</code></dd>
+  </dl>
+  {% if error %}<p class="field-error" role="alert">{{ error }}</p>{% endif %}
+  {% if destinations and choices %}
+  <form class="form-stack" method="post">
+    {{ csrf(csrf_token) }}
+    <fieldset class="copy-template-selection">
+      <legend>Шаблоны для копирования</legend>
+      <div class="copy-template-modes">
+        <label class="checkbox-field">
+          <input type="radio" name="scope" value="selected"{% if scope != 'all' %} checked{% endif %}>
+          Выбранные шаблоны
+        </label>
+        <label class="checkbox-field">
+          <input type="radio" name="scope" value="all"{% if scope == 'all' %} checked{% endif %}>
+          Все шаблоны
+        </label>
+      </div>
+      <div class="copy-template-options">
+        {% for choice in choices %}
+        <label class="checkbox-field">
+          <input type="checkbox" name="template_ids" value="{{ choice.id }}"{% if choice.id in checked_ids %} checked{% endif %}>
+          <span>{{ choice.name }}{% if choice.is_default %} · по умолчанию{% endif %}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <div class="field">
+      <label for="destination">Маршрут назначения</label>
+      <div class="select"><select id="destination" name="destination_id" required>
+        <option value=""{% if not destination_id %} selected{% endif %} disabled>Выберите маршрут</option>
+        {% for route in destinations %}
+        <option value="{{ route.id }}"{% if route.id == destination_id %} selected{% endif %}>{{ route.path }}{% if not route.enabled %} · выключен{% endif %}</option>
+        {% endfor %}
+      </select></div>
+    </div>
+    <div class="form-actions"><button class="button button--primary" type="submit">Скопировать шаблоны</button></div>
+  </form>
+  {% elif not destinations %}
+  <p>Других сохранённых маршрутов пока нет.</p>
+  <div class="form-actions"><a class="button" href="/admin/settings/routes/new">Добавить маршрут</a></div>
+  {% else %}
+  <p>У исходного маршрута пока нет сохранённых шаблонов.</p>
+  {% endif %}
+</section>
+{% endblock %}

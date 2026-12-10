@@ -1,5 +1,17 @@
 # Session State
 
+[Сессия о копировании нескольких шаблонов](sessions/2026-12-10-bulk-copy-route-test-templates.md)
+
+[Сессия о копировании шаблона между маршрутами](sessions/2026-12-10-copy-route-test-template.md)
+
+[Сессия об экспорте и импорте шаблонов](sessions/2026-12-10-route-test-template-transfer.md)
+
+[Сессия о шаблоне по умолчанию](sessions/2026-12-10-default-route-test-template.md)
+
+[Сессия об удалении тестовых шаблонов](sessions/2026-12-10-delete-route-test-template.md)
+
+[Сессия об именованных шаблонах](sessions/2026-12-10-named-route-test-templates.md)
+
 [Сессия о шаблонах тестовых запросов](sessions/2026-12-10-route-test-templates.md)
 
 [Актуальная сессия о повторе запроса из истории](sessions/2026-12-10-replay-webhook-from-history.md)

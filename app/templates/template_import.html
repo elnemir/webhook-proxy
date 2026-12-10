@@ -1,0 +1,25 @@
+{% extends 'base.html' %}
+{% from '_ui.html' import arrow, csrf, heading %}
+{% block title %}Импорт шаблонов{% endblock %}
+{% block content %}
+<a class="button back-link" href="{{ back_url }}">{{ arrow('‹') }} {{ 'К тестовому запросу' if route.enabled else 'К маршруту' }}</a>
+{{ heading('Импорт шаблонов') }}
+<section class="panel form-panel" aria-label="Импорт шаблонов">
+  <p>Маршрут назначения <code>{{ route.path }}</code></p>
+  {% if imported is not none %}
+  <p class="form-notice" role="status">Импортировано шаблонов: {{ imported }}.{% if renamed %} Переименовано: {{ renamed }}.{% endif %}</p>
+  {% endif %}
+  <form class="form-stack" method="post" action="{{ action }}" enctype="multipart/form-data">
+    {{ csrf(csrf_token) }}
+    <div class="field">
+      <label for="template-file">Файл JSON</label>
+      <input id="template-file" name="file" type="file" accept=".json,application/json" required
+        aria-describedby="template-import-help{% if error %} template-import-error{% endif %}"
+        {% if error %}aria-invalid="true"{% endif %}>
+      <p class="field-hint" id="template-import-help">До 16 МиБ. При совпадении названий импортированные шаблоны получат суффикс, например «Заказ (2)».</p>
+      {% if error %}<p class="field-error" id="template-import-error" role="alert">{{ error }}</p>{% endif %}
+    </div>
+    <div class="form-actions"><button class="button button--primary" type="submit">Импортировать</button></div>
+  </form>
+</section>
+{% endblock %}

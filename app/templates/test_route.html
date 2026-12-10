@@ -23,12 +23,60 @@
   <p class="field-hint">Текущий адрес отличается от адреса в истории. Повтор уйдёт на текущий адрес.</p>
   {% endif %}
   {% if template_saved %}
-  <p class="form-notice" role="status">Шаблон сохранён для этого маршрута.</p>
-  {% elif has_template %}
-  <p class="field-hint">У этого маршрута есть сохранённый шаблон тестового запроса.</p>
+  <p class="form-notice" role="status">Шаблон «{{ template_name }}» сохранён.</p>
+  {% elif template_copied %}
+  <p class="form-notice" role="status">Шаблон «{{ selected_template_name }}» скопирован в этот маршрут.</p>
+  {% elif templates_copied %}
+  <p class="form-notice" role="status">Шаблонов скопировано: {{ templates_copied }}.</p>
+  {% elif template_deleted %}
+  <p class="form-notice" role="status">Шаблон удалён.</p>
+  {% elif template_default_change == 'set' and selected_is_default %}
+  <p class="form-notice" role="status">Шаблон «{{ selected_template_name }}» назначен по умолчанию.</p>
+  {% elif template_default_change == 'cleared' and not selected_is_default %}
+  <p class="form-notice" role="status">Шаблон больше не используется по умолчанию.</p>
+  {% endif %}
+  {% if template_choices %}
+  <form class="template-picker" method="get" action="{{ action }}">
+    <div class="field">
+      <label for="template-choice">Шаблон запроса</label>
+      <div class="select"><select id="template-choice" name="template_id">
+        <option value="0"{% if not template_id %} selected{% endif %}>{{ 'Данные из истории' if replay else 'Без шаблона' }}</option>
+        {% for choice in template_choices %}
+        <option value="{{ choice.id }}"{% if choice.id == template_id %} selected{% endif %}>{{ choice.name }}{% if choice.is_default %} · по умолчанию{% endif %}</option>
+        {% endfor %}
+      </select></div>
+    </div>
+    <button class="button" type="submit">Загрузить</button>
+  </form>
+  {% endif %}
+  {% if template_id and not replay %}
+  <form class="form-actions" method="post" action="{{ action }}">
+    {{ csrf(csrf_token) }}
+    <input type="hidden" name="template_id" value="{{ template_id }}">
+    {% if selected_is_default %}
+    <button class="button" type="submit" name="action" value="clear_default_template">Снять назначение по умолчанию</button>
+    {% else %}
+    <button class="button" type="submit" name="action" value="set_default_template">Сделать шаблоном по умолчанию</button>
+    {% endif %}
+  </form>
+  {% endif %}
+  {% if not replay %}
+  <div class="form-actions" aria-label="Перенос шаблонов">
+    <a class="button" href="/admin/settings/routes/{{ template_route_id }}/templates/import">Импорт JSON</a>
+    {% if template_choices %}
+    <a class="button" href="/admin/settings/routes/{{ template_route_id }}/templates/export">Экспорт JSON</a>
+    {% if template_id %}
+    <a class="button" href="/admin/settings/routes/{{ template_route_id }}/templates/{{ template_id }}/copy">Скопировать в другой маршрут</a>
+    <a class="button" href="/admin/settings/routes/{{ template_route_id }}/templates/export?template_id={{ template_id }}">Экспорт выбранного</a>
+    {% else %}
+    <a class="button" href="/admin/settings/routes/{{ template_route_id }}/templates/copy">Скопировать в другой маршрут</a>
+    {% endif %}
+    {% endif %}
+  </div>
   {% endif %}
   <form class="form-stack" method="post" action="{{ action }}">
     {{ csrf(csrf_token) }}
+    {% if template_route_id %}<input type="hidden" name="template_id" value="{{ template_id | default(0) }}">{% endif %}
     {% if replay %}<input type="hidden" name="target_version" value="{{ replay.target_version }}">{% endif %}
     {% if error and not error_field %}<p role="alert" class="field-error">{{ error }}</p>{% endif %}
     <div class="field test-method">
@@ -82,10 +130,36 @@
     {% endif %}
     <div class="form-actions">
       <button class="button button--primary" type="submit"{% if replay and replay.unavailable %} disabled{% endif %}>Отправить тестовый запрос</button>
-      {% if template_route_id and not (replay and replay.unavailable) %}
-      <button class="button" type="submit" name="action" value="save_template">Сохранить как шаблон</button>
-      {% endif %}
     </div>
+    {% if template_route_id and not (replay and replay.unavailable) %}
+    <div class="template-save form-stack">
+      <div class="field">
+        <label for="template-name">Название шаблона</label>
+        <input id="template-name" name="template_name" value="{{ template_name }}" maxlength="80"
+          placeholder="Например, Заказ создан"
+          {% if error_field == 'template_name' %}aria-invalid="true" aria-describedby="template-name-error"{% endif %}>
+        {% if error_field == 'template_name' %}<p id="template-name-error" class="field-error" role="alert">{{ error }}</p>{% endif %}
+      </div>
+      <div class="form-actions">
+        <button class="button" type="submit" name="action" value="save_template">Сохранить новый шаблон</button>
+        {% if template_id %}
+        <button class="button" type="submit" name="action" value="update_template">Обновить шаблон</button>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
   </form>
+  {% if template_id and not (replay and replay.unavailable) %}
+  <details class="disclosure template-delete">
+    <summary class="button button--danger">Удалить шаблон</summary>
+    <form class="confirm-panel" method="post" action="{{ action }}">
+      {{ csrf(csrf_token) }}
+      <input type="hidden" name="template_id" value="{{ template_id }}">
+      {% if replay %}<input type="hidden" name="target_version" value="{{ replay.target_version }}">{% endif %}
+      <p>Удалить шаблон «{{ selected_template_name }}»?</p>
+      <button class="button button--danger" type="submit" name="action" value="delete_template">Подтвердить удаление</button>
+    </form>
+  </details>
+  {% endif %}
 </section>
 {% endblock %}
