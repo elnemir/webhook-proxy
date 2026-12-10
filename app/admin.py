@@ -27,6 +27,7 @@ from .delivery_form import (
 from .proxy import resolve_public_path, upstream_url
 from .template_transfer import (
     MAX_TEMPLATE_FILE_BYTES, TemplateFileTooLarge, decode_template_file, encode_template_file, template_name,
+    template_selection_digest,
 )
 
 router = APIRouter()
@@ -39,7 +40,9 @@ LOGIN_COOKIE = "relay_admin_login"
 SESSION_AGE = 8 * 60 * 60
 LOGIN_CHALLENGE_AGE = 10 * 60
 MAX_FORM_BYTES = 16 * 1024
-MAX_COPY_FIELDS = 4096
+MAX_TEMPLATE_SELECTION_FIELDS = 4096
+TEMPLATE_DELETE_CONFIRM_AGE = 10 * 60
+TEMPLATE_DELETE_SALT = "relay-template-delete-v1"
 
 
 def make_session_signer():
@@ -313,7 +316,7 @@ async def save(request: Request):
 
 
 def route_page(request, route, *, status_code=200, error=None, error_field=None, generated=False, test_error=None,
-               template_copied=False, templates_copied=None):
+               template_copied=False, templates_copied=None, templates_deleted=None):
     origin, prefix = public_origin_and_prefix(request)
     try:
         path = validate_public_path(route["path"])
@@ -325,7 +328,7 @@ def route_page(request, route, *, status_code=200, error=None, error_field=None,
                 error=error, error_field=error_field, generated=generated, test_error=test_error, public_origin=origin,
                 public_url=public_url, public_path_pattern=PUBLIC_PATH.pattern,
                 reserved_paths=" ".join(sorted(RESERVED_NAMESPACES)), template_copied=template_copied,
-                templates_copied=templates_copied)
+                templates_copied=templates_copied, templates_deleted=templates_deleted)
 
 
 def generate_public_path():
@@ -341,13 +344,15 @@ def new_route(request: Request):
 
 @router.get("/admin/settings/routes/{route_id:int}", response_class=HTMLResponse)
 def edit_route(request: Request, route_id: int, template_copied: bool = False,
-               templates_copied: int | None = Query(default=None, ge=2)):
+               templates_copied: int | None = Query(default=None, ge=2),
+               templates_deleted: int | None = Query(default=None, ge=1)):
     if blocked := guard(request):
         return blocked
     route = request.app.state.db.route(route_id)
     if route is None:
         return route_not_found(request)
-    return route_page(request, route, template_copied=template_copied, templates_copied=templates_copied)
+    return route_page(request, route, template_copied=template_copied, templates_copied=templates_copied,
+                      templates_deleted=templates_deleted)
 
 
 async def persist_route(request, route_id=None):
@@ -437,8 +442,9 @@ def select_delivery_template(request, context, form=None, *, use_route_default=F
         template_name=form.get("template_name", template_name) if form is not None else template_name,
         template_saved=form is None and selected is not None and source.get("template_saved") == "1",
         template_copied=form is None and selected is not None and source.get("template_copied") == "1",
-        templates_copied=copy_form_id(source.get("templates_copied", "")) if form is None and selected else None,
+        templates_copied=positive_form_id(source.get("templates_copied", "")) if form is None and selected else None,
         template_deleted=form is None and template_id == 0 and source.get("template_deleted") == "1",
+        templates_deleted=positive_form_id(source.get("templates_deleted", "")) if form is None and template_id == 0 else None,
         selected_is_default=any(choice["id"] == selected_id and choice["is_default"] for choice in choices),
         template_default_change=source.get("template_default") if form is None and selected else None,
     )
@@ -676,7 +682,7 @@ def prepare_template_copy(request: Request, route_id: int, template_id: int = 0)
     return copy_template_page(request, route_id, template_id)
 
 
-def copy_form_id(raw):
+def positive_form_id(raw):
     if 0 < len(raw) <= 19 and raw.isascii() and raw.isdecimal() and 0 < int(raw) < 2**63:
         return int(raw)
     return None
@@ -687,11 +693,11 @@ def copy_form_id(raw):
 async def copy_route_template(request: Request, route_id: int, template_id: int = 0):
     if blocked := guard(request):
         return blocked
-    form = await protected_form(request, max_bytes=32 * MAX_COPY_FIELDS,
-                                max_fields=MAX_COPY_FIELDS, repeated="template_ids")
-    destination_id = copy_form_id(form.get("destination_id", ""))
+    form = await protected_form(request, max_bytes=32 * MAX_TEMPLATE_SELECTION_FIELDS,
+                                max_fields=MAX_TEMPLATE_SELECTION_FIELDS, repeated="template_ids")
+    destination_id = positive_form_id(form.get("destination_id", ""))
     scope = form.get("scope", "selected")
-    checked_ids = {copy_form_id(raw) for raw in form["template_ids"]}
+    checked_ids = {positive_form_id(raw) for raw in form["template_ids"]}
     if "scope" not in form and not checked_ids and template_id:
         checked_ids = {template_id}
 
@@ -717,6 +723,83 @@ async def copy_route_template(request: Request, route_id: int, template_id: int 
     notice = "template_copied=1" if copied_count == 1 else f"templates_copied={copied_count}"
     location = f"{prefix}/test?template_id={copied_id}&{notice}" if enabled else f"{prefix}?{notice}"
     return RedirectResponse(location, status_code=303, headers=PRIVATE_HEADERS)
+
+
+def delete_templates_page(request, route, choices, *, checked_ids=(), confirmation=None, selected=(),
+                          error=None, status_code=200):
+    prefix = f"/admin/settings/routes/{route['id']}"
+    return page(request, "template_delete.html", route=route, choices=choices, checked_ids=checked_ids,
+                confirmation=confirmation, selected=selected, action=f"{prefix}/templates/delete",
+                back_url=f"{prefix}/test" if route["enabled"] else prefix, error=error, status_code=status_code)
+
+
+@router.get("/admin/settings/routes/{route_id:int}/templates/delete", response_class=HTMLResponse)
+def prepare_templates_delete(request: Request, route_id: int,
+                             template_id: int | None = Query(default=None, ge=1, le=2**63 - 1)):
+    if blocked := guard(request):
+        return blocked
+    db = request.app.state.db
+    route = db.route(route_id) if route_id < 2**63 else None
+    if route is None:
+        return route_not_found(request)
+    choices, _ = db.test_template_selection(route_id, 0)
+    return delete_templates_page(request, route, choices, checked_ids={template_id})
+
+
+@router.post("/admin/settings/routes/{route_id:int}/templates/delete")
+async def review_templates_delete(request: Request, route_id: int):
+    if blocked := guard(request):
+        return blocked
+    form = await protected_form(request, max_bytes=32 * MAX_TEMPLATE_SELECTION_FIELDS,
+                                max_fields=MAX_TEMPLATE_SELECTION_FIELDS, repeated="template_ids")
+    db = request.app.state.db
+    route = await run_in_threadpool(db.route, route_id) if route_id < 2**63 else None
+    if route is None:
+        return route_not_found(request)
+    choices, _ = await run_in_threadpool(db.test_template_selection, route_id, 0)
+    checked_ids = {positive_form_id(raw) for raw in form["template_ids"]}
+    if not checked_ids or None in checked_ids:
+        return delete_templates_page(request, route, choices, checked_ids=checked_ids, status_code=400,
+                                     error="Выберите шаблоны для удаления.")
+    selected = [choice for choice in choices if choice["id"] in checked_ids]
+    if len(selected) != len(checked_ids):
+        return delete_templates_page(request, route, choices, checked_ids=checked_ids, status_code=409,
+                                     error="Некоторые выбранные шаблоны недоступны. Проверьте список.")
+    confirmation = request.app.state.session_signer.dumps({
+        "route_id": route_id, "session": request.state.session_nonce,
+        "ids": [choice["id"] for choice in selected], "digest": template_selection_digest(selected),
+    }, salt=TEMPLATE_DELETE_SALT)
+    return delete_templates_page(request, route, choices, confirmation=confirmation, selected=selected)
+
+
+@router.post("/admin/settings/routes/{route_id:int}/templates/delete/confirm")
+async def confirm_templates_delete(request: Request, route_id: int):
+    if blocked := guard(request):
+        return blocked
+    form = await protected_form(request, max_bytes=32 * MAX_TEMPLATE_SELECTION_FIELDS, max_fields=2)
+    db = request.app.state.db
+    route = await run_in_threadpool(db.route, route_id) if route_id < 2**63 else None
+    if route is None:
+        return route_not_found(request)
+    try:
+        review = request.app.state.session_signer.loads(form.get("confirmation", ""), salt=TEMPLATE_DELETE_SALT,
+                                                       max_age=TEMPLATE_DELETE_CONFIRM_AGE)
+    except BadData:
+        review = None
+    if not review or review["route_id"] != route_id or review["session"] != request.state.session_nonce:
+        choices, _ = await run_in_threadpool(db.test_template_selection, route_id, 0)
+        return delete_templates_page(request, route, choices, status_code=400,
+                                     error="Список для подтверждения устарел. Выберите шаблоны заново.")
+    checked_ids = set(review["ids"])
+    if not await run_in_threadpool(db.delete_test_templates, route_id, checked_ids, review["digest"]):
+        choices, _ = await run_in_threadpool(db.test_template_selection, route_id, 0)
+        return delete_templates_page(request, route, choices, checked_ids=checked_ids, status_code=409,
+                                     error="Список шаблонов изменился. Проверьте выбор и подтвердите удаление заново.")
+    prefix = f"/admin/settings/routes/{route_id}"
+    location = f"{prefix}/test?template_id=0" if route["enabled"] else prefix
+    notice = f"templates_deleted={len(checked_ids)}"
+    return RedirectResponse(location + ("&" if route["enabled"] else "?") + notice, status_code=303,
+                            headers=PRIVATE_HEADERS)
 
 
 @router.api_route("/admin/history/{item_id:int}/replay", methods=["GET", "POST"], response_class=HTMLResponse)

@@ -9,6 +9,7 @@
 <section class="panel form-panel" aria-label="Маршрут вебхука">
   {% if template_copied %}<p class="form-notice" role="status">Шаблон скопирован в этот маршрут.</p>{% endif %}
   {% if templates_copied %}<p class="form-notice" role="status">Шаблонов скопировано: {{ templates_copied }}.</p>{% endif %}
+  {% if templates_deleted %}<p class="form-notice" role="status">Шаблонов удалено: {{ templates_deleted }}.</p>{% endif %}
   {% if test_error %}<p class="field-error" role="alert">{{ test_error }}</p>{% endif %}
   <form class="form-stack" method="post" action="{{ '/admin/settings/routes/' ~ route.id if route.id else '/admin/settings/routes/new' }}">
     {{ csrf(csrf_token) }}
@@ -56,10 +57,11 @@
     <div class="form-actions"><button class="button button--primary" type="submit">Сохранить маршрут</button><a class="button" href="/admin/settings">Отмена</a></div>
   </form>
   {% if route.id %}
-  <div class="form-actions" aria-label="Перенос шаблонов">
+  <div class="form-actions" aria-label="Действия с шаблонами">
     <a class="button" href="/admin/settings/routes/{{ route.id }}/templates/copy">Скопировать в другой маршрут</a>
     <a class="button" href="/admin/settings/routes/{{ route.id }}/templates/import">Импорт JSON</a>
     <a class="button" href="/admin/settings/routes/{{ route.id }}/templates/export">Экспорт JSON</a>
+    <a class="button button--danger" href="/admin/settings/routes/{{ route.id }}/templates/delete">Удалить шаблоны</a>
   </div>
   {% endif %}
 </section>

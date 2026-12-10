@@ -343,12 +343,15 @@ code, time, .mono-input { font: inherit; font-family: var(--mono); overflow-wrap
 .template-picker .button { min-height: 44px; }
 .field input[type="file"] { min-width: 0; width: 100%; }
 .template-save { border-top: 1px solid var(--line); padding-top: 14px; }
-.copy-template-selection { min-width: 0; margin: 0; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: 8px; }
-.copy-template-selection legend { padding-inline: 5px; font-weight: 600; }
-.copy-template-modes, .copy-template-options { display: grid; gap: 8px; }
-.copy-template-options { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
-.copy-template-options span { min-width: 0; overflow-wrap: anywhere; }
-.copy-template-selection:has(input[value="all"]:checked) .copy-template-options { display: none; }
+.template-selection { min-width: 0; margin: 0; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.template-selection legend { padding-inline: 5px; font-weight: 600; }
+.copy-template-modes, .template-selection-options { display: grid; gap: 8px; }
+.copy-template-modes + .template-selection-options { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
+.template-selection-options span, .template-delete-review li { min-width: 0; overflow-wrap: anywhere; }
+.template-selection:has(input[value="all"]:checked) .template-selection-options { display: none; }
+.template-delete-review { display: grid; gap: 8px; }
+.template-delete-review h2 { font-size: 17px; }
+.template-delete-review ul { display: grid; gap: 5px; margin: 0; padding-inline-start: 22px; }
 .checkbox-field { display: flex; align-items: flex-start; gap: 8px; }
 .checkbox-field input:is([type="checkbox"], [type="radio"]) { width: 16px; height: 16px; min-height: 0; flex: none; margin: 2px 0 0; accent-color: var(--forest); }
 

@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from .template_transfer import unique_template_name
+from .template_transfer import template_selection_digest, unique_template_name
 
 
 class Database:
@@ -186,9 +186,7 @@ class Database:
     def test_template_selection(self, route_id, template_id):
         with self.conn() as connection:
             connection.execute("BEGIN")
-            choices = [dict(row) for row in connection.execute(
-                "SELECT id, name, is_default FROM route_test_templates WHERE route_id = ? ORDER BY id", (route_id,),
-            )]
+            choices = self._test_template_choices(connection, route_id)
             if template_id is None:
                 template_id = next((choice["id"] for choice in choices if choice["is_default"]), None)
             row = connection.execute(
@@ -197,6 +195,11 @@ class Database:
                 (route_id, template_id),
             ).fetchone()
             return choices, dict(row) if row else None
+
+    def _test_template_choices(self, connection, route_id):
+        return [dict(row) for row in connection.execute(
+            "SELECT id, name, is_default FROM route_test_templates WHERE route_id = ? ORDER BY id", (route_id,),
+        )]
 
     def save_test_template(self, route_id, name, fields, template_id=None):
         values = (name, fields["method"], fields["headers"], fields["body_mode"], fields["body"])
@@ -221,6 +224,19 @@ class Database:
                 "DELETE FROM route_test_templates WHERE route_id = ? AND id = ?",
                 (route_id, template_id),
             ).rowcount == 1
+
+    def delete_test_templates(self, route_id, template_ids, expected_digest):
+        with self.conn() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            choices = self._test_template_choices(connection, route_id)
+            selected = [choice for choice in choices if choice["id"] in template_ids]
+            if not selected or len(selected) != len(template_ids) or template_selection_digest(selected) != expected_digest:
+                return False
+            connection.executemany(
+                "DELETE FROM route_test_templates WHERE route_id = ? AND id = ?",
+                ((route_id, choice["id"]) for choice in selected),
+            )
+            return True
 
     def set_default_test_template(self, route_id, template_id, *, enabled):
         with self.conn() as connection:

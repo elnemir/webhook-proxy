@@ -30,6 +30,8 @@
   <p class="form-notice" role="status">Шаблонов скопировано: {{ templates_copied }}.</p>
   {% elif template_deleted %}
   <p class="form-notice" role="status">Шаблон удалён.</p>
+  {% elif templates_deleted %}
+  <p class="form-notice" role="status">Шаблонов удалено: {{ templates_deleted }}.</p>
   {% elif template_default_change == 'set' and selected_is_default %}
   <p class="form-notice" role="status">Шаблон «{{ selected_template_name }}» назначен по умолчанию.</p>
   {% elif template_default_change == 'cleared' and not selected_is_default %}
@@ -61,7 +63,7 @@
   </form>
   {% endif %}
   {% if not replay %}
-  <div class="form-actions" aria-label="Перенос шаблонов">
+  <div class="form-actions" aria-label="Действия с шаблонами">
     <a class="button" href="/admin/settings/routes/{{ template_route_id }}/templates/import">Импорт JSON</a>
     {% if template_choices %}
     <a class="button" href="/admin/settings/routes/{{ template_route_id }}/templates/export">Экспорт JSON</a>
@@ -71,6 +73,7 @@
     {% else %}
     <a class="button" href="/admin/settings/routes/{{ template_route_id }}/templates/copy">Скопировать в другой маршрут</a>
     {% endif %}
+    <a class="button button--danger" href="/admin/settings/routes/{{ template_route_id }}/templates/delete{% if template_id %}?template_id={{ template_id }}{% endif %}">Удалить шаблоны</a>
     {% endif %}
   </div>
   {% endif %}

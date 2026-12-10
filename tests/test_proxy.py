@@ -865,6 +865,95 @@ async def test_delete_selected_template_requires_auth_and_preserves_other_templa
         assert seen == [] and db.list() == []
 
 
+async def test_bulk_delete_shows_exact_selection_before_deleting_and_preserves_history(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return response(201)
+
+    async with service(tmp_path, handler) as (client, db):
+        db.create_route("/orders", "https://receiver.test/orders", True)
+        db.create_route("/payments", "https://receiver.test/payments", True)
+        fields = {"method": "POST", "headers": "", "body_mode": "text", "body": "sample"}
+        first = db.save_test_template(1, "Первый <тест>", fields)
+        second = db.save_test_template(1, "Второй", fields)
+        keep = db.save_test_template(1, "Оставить", fields)
+        foreign = db.save_test_template(2, "Другой маршрут", fields)
+        assert db.set_default_test_template(1, first, enabled=True)
+        assert (await client.post("/orders", content=b"history")).status_code == 201
+        url = "/admin/settings/routes/1/templates/delete"
+        assert (await client.get(url)).status_code == 401
+        assert (await client.post(url + "/confirm", data={"confirmation": "invalid"})).status_code == 401
+        assert (await sign_in(client)).status_code == 303
+        selection = await client.get(url + f"?template_id={first}")
+        assert f'name="template_ids" value="{first}" checked' in selection.text
+        test = await client.get("/admin/settings/routes/1/test")
+        assert f'href="{url}?template_id={first}">Удалить шаблоны' in test.text
+        token = form_token(selection)
+
+        async def review(*ids):
+            values = [("csrf_token", token)] + [("template_ids", str(item)) for item in ids]
+            return await client.post(url, content=urlencode(values),
+                                     headers={"Content-Type": "application/x-www-form-urlencoded"})
+
+        assert (await review()).status_code == 400
+        assert (await review(first, foreign)).status_code == 409
+        assert (await client.post(url + "/confirm", data={"csrf_token": token})).status_code == 400
+        preview = await review(second, first, first)
+        assert preview.status_code == 200 and '<form class="form-actions" method="post" action="' + url + '/confirm"' in preview.text
+        assert "<li>Первый &lt;тест&gt; · по умолчанию</li>" in preview.text
+        assert "<li>Второй</li>" in preview.text
+        assert "Оставить" not in preview.text and "Другой маршрут" not in preview.text
+        assert len(db.test_template_selection(1, 0)[0]) == 3
+        confirmation = re.search(r'name="confirmation" value="([^"]+)"', preview.text)[1]
+        confirmed = {"csrf_token": token, "confirmation": confirmation}
+        assert (await client.post(url + "/confirm", data=confirmed | {"csrf_token": "bad"})).status_code == 403
+        assert (await client.post(url + "/confirm", data=confirmed | {"confirmation": confirmation + "x"})).status_code == 400
+        assert (await client.post("/admin/settings/routes/2/templates/delete/confirm", data=confirmed)).status_code == 400
+        result = await client.post(url + "/confirm", data=confirmed)
+        assert result.status_code == 303 and result.headers["location"].endswith("?template_id=0&templates_deleted=2")
+        landing = await client.get(result.headers["location"])
+        assert "Шаблонов удалено: 2." in landing.text and 'value="0" selected>Без шаблона' in landing.text
+        assert db.test_template_selection(1, None) == ([{"id": keep, "name": "Оставить", "is_default": 0}], None)
+        assert db.test_template_selection(2, foreign)[1]["name"] == "Другой маршрут"
+        assert (await client.post(url + "/confirm", data=confirmed)).status_code == 409
+        assert len(seen) == 1 and db.get(1)["request_body"] == b"history"
+
+
+async def test_bulk_delete_rechecks_confirmation_after_rename_or_session_change(tmp_path, monkeypatch):
+    async with service(tmp_path, lambda request: response(201)) as (client, db):
+        db.create_route("/paused", "https://receiver.test/paused", False)
+        fields = {"method": "GET", "headers": "", "body_mode": "text", "body": ""}
+        first = db.save_test_template(1, "Первый", fields)
+        second = db.save_test_template(1, "Второй", fields)
+        url = "/admin/settings/routes/1/templates/delete"
+        assert (await sign_in(client)).status_code == 303
+
+        async def review(token):
+            values = [("csrf_token", token), ("template_ids", str(first)), ("template_ids", str(second))]
+            result = await client.post(url, content=urlencode(values),
+                                       headers={"Content-Type": "application/x-www-form-urlencoded"})
+            return {"csrf_token": token, "confirmation": re.search(r'name="confirmation" value="([^"]+)"', result.text)[1]}
+
+        form = await review(await get_token(client, url))
+        db.save_test_template(1, "Переименован", fields, template_id=first)
+        result = await client.post(url + "/confirm", data=form)
+        assert result.status_code == 409 and "Переименован" in result.text
+        assert len(db.test_template_selection(1, 0)[0]) == 2
+        form = await review(form["csrf_token"])
+        with monkeypatch.context() as patch:
+            patch.setattr(admin, "TEMPLATE_DELETE_CONFIRM_AGE", -1)
+            assert (await client.post(url + "/confirm", data=form)).status_code == 400
+        assert (await sign_in(client)).status_code == 303
+        token = await get_token(client, url)
+        assert (await client.post(url + "/confirm", data=form | {"csrf_token": token})).status_code == 400
+        assert len(db.test_template_selection(1, 0)[0]) == 2
+        result = await client.post(url + "/confirm", data=await review(token))
+        assert result.status_code == 303 and result.headers["location"] == "/admin/settings/routes/1?templates_deleted=2"
+        assert "Шаблонов удалено: 2." in (await client.get(result.headers["location"])).text
+
+
 async def test_default_template_can_be_switched_cleared_and_deleted_per_route(tmp_path):
     seen = []
 

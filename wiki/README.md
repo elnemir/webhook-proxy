@@ -31,3 +31,5 @@
 [Прямое копирование шаблона между маршрутами](sessions/2026-12-10-copy-route-test-template.md)
 
 [Копирование нескольких шаблонов между маршрутами](sessions/2026-12-10-bulk-copy-route-test-templates.md)
+
+[Удаление нескольких шаблонов с подтверждением](sessions/2026-12-10-bulk-delete-route-test-templates.md)

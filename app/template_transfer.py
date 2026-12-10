@@ -1,3 +1,4 @@
+import hashlib
 import json
 from urllib.parse import urlencode
 
@@ -6,6 +7,11 @@ from .delivery_form import DEFAULT_TEST_FIELDS, MAX_TEST_FORM_BYTES, parse_deliv
 MAX_TEMPLATE_NAME = 80
 MAX_TEMPLATE_FILE_BYTES = 16 * 1024 * 1024
 FORMAT_VERSION = 1
+
+
+def template_selection_digest(choices):
+    encoded = json.dumps(choices, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 class TemplateFileTooLarge(ValueError):

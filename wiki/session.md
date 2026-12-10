@@ -1,5 +1,7 @@
 # Session State
 
+[Сессия о групповом удалении шаблонов](sessions/2026-12-10-bulk-delete-route-test-templates.md)
+
 [Сессия о копировании нескольких шаблонов](sessions/2026-12-10-bulk-copy-route-test-templates.md)
 
 [Сессия о копировании шаблона между маршрутами](sessions/2026-12-10-copy-route-test-template.md)

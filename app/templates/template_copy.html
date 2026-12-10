@@ -13,7 +13,7 @@
   {% if destinations and choices %}
   <form class="form-stack" method="post">
     {{ csrf(csrf_token) }}
-    <fieldset class="copy-template-selection">
+    <fieldset class="template-selection">
       <legend>Шаблоны для копирования</legend>
       <div class="copy-template-modes">
         <label class="checkbox-field">
@@ -25,7 +25,7 @@
           Все шаблоны
         </label>
       </div>
-      <div class="copy-template-options">
+      <div class="template-selection-options">
         {% for choice in choices %}
         <label class="checkbox-field">
           <input type="checkbox" name="template_ids" value="{{ choice.id }}"{% if choice.id in checked_ids %} checked{% endif %}>

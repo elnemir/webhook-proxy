@@ -1,0 +1,48 @@
+{% extends 'base.html' %}
+{% from '_ui.html' import arrow, csrf, heading %}
+{% block title %}Удаление шаблонов{% endblock %}
+{% block content %}
+<a class="button back-link" href="{{ back_url }}">{{ arrow('‹') }} {{ 'К тестовому запросу' if route.enabled else 'К маршруту' }}</a>
+{{ heading('Удаление шаблонов') }}
+<section class="panel form-panel" aria-label="Удаление шаблонов">
+  <dl class="test-route-meta">
+    <dt>Маршрут</dt>
+    <dd><code>{{ route.path }}</code></dd>
+  </dl>
+  {% if error %}<p class="field-error" role="alert">{{ error }}</p>{% endif %}
+  {% if confirmation %}
+  <section class="template-delete-review" aria-labelledby="delete-review-title">
+    <h2 id="delete-review-title">Будут удалены следующие шаблоны</h2>
+    <ul>
+      {% for choice in selected %}
+      <li>{{ choice.name }}{% if choice.is_default %} · по умолчанию{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </section>
+  <form class="form-actions" method="post" action="{{ action }}/confirm">
+    {{ csrf(csrf_token) }}
+    <input type="hidden" name="confirmation" value="{{ confirmation }}">
+    <button class="button button--danger" type="submit">Подтвердить удаление</button>
+    <a class="button" href="{{ action }}">Отмена</a>
+  </form>
+  {% elif choices %}
+  <form class="form-stack" method="post" action="{{ action }}">
+    {{ csrf(csrf_token) }}
+    <fieldset class="template-selection">
+      <legend>Шаблоны для удаления</legend>
+      <div class="template-selection-options">
+        {% for choice in choices %}
+        <label class="checkbox-field">
+          <input type="checkbox" name="template_ids" value="{{ choice.id }}"{% if choice.id in checked_ids %} checked{% endif %}>
+          <span>{{ choice.name }}{% if choice.is_default %} · по умолчанию{% endif %}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <div class="form-actions"><button class="button button--danger" type="submit">Проверить список</button></div>
+  </form>
+  {% else %}
+  <p>У маршрута нет сохранённых шаблонов.</p>
+  {% endif %}
+</section>
+{% endblock %}
