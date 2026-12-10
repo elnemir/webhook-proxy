@@ -488,8 +488,8 @@ async def test_public_url_for_saved_and_generated_routes(tmp_path, public_base, 
         preview = await client.post(endpoint, data=form | {"action": "generate"})
         assert preview.status_code == 200
         generated = re.search(r'name="path" value="(/hook/[A-Za-z0-9_-]{24})"', preview.text)[1]
-        assert f'value="{root_url.rstrip("/")}{generated}"' in preview.text
-        assert 'id="public_url"' in preview.text
+        public_preview = re.search(r'<textarea\b[^>]*\bid="public_url"[^>]*>([^<]*)</textarea>', preview.text)
+        assert public_preview and unescape(public_preview[1]) == root_url.rstrip("/") + generated
         assert db.routing_config("")["routes"] == []
 
         for path in ("/", "/orders/"):

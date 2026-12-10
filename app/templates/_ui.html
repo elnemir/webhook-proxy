@@ -61,7 +61,11 @@
 {% macro copy_url(url, route_path='') -%}
 <div class="copy-url" data-copy-url{% if route_path %} data-compact{% endif %}>
   <div class="copy-controls">
-    <input class="mono-input" type="text" readonly data-url value="{{ url }}"{% if route_path %} aria-label="Публичный URL {{ route_path }}"{% else %} id="public_url"{% endif %}>
+    {% if route_path %}
+    <input class="mono-input" type="text" readonly data-url value="{{ url }}" aria-label="Публичный URL {{ route_path }}">
+    {% else %}
+    <textarea class="mono-input" id="public_url" readonly data-url rows="1">{{ url }}</textarea>
+    {% endif %}
     <button class="button" type="button" data-copy hidden{% if route_path %} aria-label="Копировать URL {{ route_path }}"{% endif %}>Копировать URL</button>
   </div>
   <span class="copy-feedback" role="status" data-copy-feedback></span>

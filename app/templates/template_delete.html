@@ -28,9 +28,12 @@
   {% elif choices %}
   <form class="form-stack" method="post" action="{{ action }}">
     {{ csrf(csrf_token) }}
-    <fieldset class="template-selection">
-      <legend>Шаблоны для удаления</legend>
+    <div class="template-selection" role="group" aria-labelledby="delete-template-selection-title" data-template-delete-selection>
+      <p class="template-selection-title" id="delete-template-selection-title">Шаблоны для удаления</p>
       <div class="template-selection-options">
+        <div class="form-actions" data-select-all-controls hidden>
+          <button class="button" type="button" data-select-all>Выбрать все</button>
+        </div>
         {% for choice in choices %}
         <label class="checkbox-field">
           <input type="checkbox" name="template_ids" value="{{ choice.id }}"{% if choice.id in checked_ids %} checked{% endif %}>
@@ -38,7 +41,7 @@
         </label>
         {% endfor %}
       </div>
-    </fieldset>
+    </div>
     <div class="form-actions"><button class="button button--danger" type="submit">Проверить список</button></div>
   </form>
   {% else %}
@@ -46,3 +49,4 @@
   {% endif %}
 </section>
 {% endblock %}
+{% block scripts %}<script src="/static/template-delete-selection.js" defer></script>{% endblock %}

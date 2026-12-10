@@ -22,12 +22,12 @@
         <button class="button" type="submit" name="action" value="generate" formnovalidate>Сгенерировать путь</button>
       </div>
       {% if error_field == 'path' %}<p class="field-error" id="path-error" role="alert">{{ error }}</p>{% endif %}
-      {% if generated %}<p class="field-hint" role="status">Новый путь подставлен. Примените его сохранением маршрута.</p>{% endif %}
       <p class="field-hint" id="path-help">
         {% if route.id %}Если сменить путь, обновите адрес у отправителя вебхука.
         {% else %}Оставьте поле пустым, чтобы создать случайный путь при сохранении.{% endif %}
         {% if prefix %}Сервис добавит к пути префикс из конфигурации.{% endif %}
       </p>
+      {% if generated %}<p class="field-hint" role="status">Новый путь подставлен. Примените его сохранением маршрута.</p>{% endif %}
     </div>
     <div class="field" data-public-url-preview data-origin="{{ public_origin }}" data-prefix="{{ prefix }}"
          data-path-pattern="{{ public_path_pattern }}" data-reserved-paths="{{ reserved_paths }}"{% if not public_url %} hidden{% endif %}>

@@ -93,7 +93,7 @@
     </div>
     <div class="field">
       <label for="headers">Заголовки</label>
-      <textarea class="mono-input" id="headers" name="headers" rows="4" spellcheck="false"
+      <textarea class="mono-input test-headers" id="headers" name="headers" rows="4" spellcheck="false"
         aria-describedby="headers-help{% if error_field == 'headers' %} headers-error{% endif %}"
         {% if error_field == 'headers' %}aria-invalid="true"{% endif %}>
 {{ fields.headers }}</textarea>
@@ -113,7 +113,7 @@
     </div>
     <div class="field">
       <label for="body">Тело запроса</label>
-      <textarea class="mono-input" id="body" name="body" rows="10" spellcheck="false"
+      <textarea class="mono-input test-body" id="body" name="body" rows="8" spellcheck="false"
         aria-describedby="body-help{% if error_field == 'body' %} body-error{% endif %}"
         {% if error_field == 'body' %}aria-invalid="true"{% endif %}>
 {{ fields.body }}</textarea>

@@ -1,5 +1,11 @@
 # Session State
 
+[Сессия о сверке админки с Figma](sessions/2026-12-10-web-admin-figma-parity.md)
+
+[Сессия об актуализации Figma](sessions/2026-12-10-figma-admin-template-flows.md)
+
+[Сессия о выборе всех шаблонов перед удалением](sessions/2026-12-10-select-all-templates-for-deletion.md)
+
 [Сессия о групповом удалении шаблонов](sessions/2026-12-10-bulk-delete-route-test-templates.md)
 
 [Сессия о копировании нескольких шаблонов](sessions/2026-12-10-bulk-copy-route-test-templates.md)

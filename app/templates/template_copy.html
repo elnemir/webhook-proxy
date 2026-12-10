@@ -13,8 +13,8 @@
   {% if destinations and choices %}
   <form class="form-stack" method="post">
     {{ csrf(csrf_token) }}
-    <fieldset class="template-selection">
-      <legend>Шаблоны для копирования</legend>
+    <div class="template-selection" role="group" aria-labelledby="copy-template-selection-title">
+      <p class="template-selection-title" id="copy-template-selection-title">Шаблоны для копирования</p>
       <div class="copy-template-modes">
         <label class="checkbox-field">
           <input type="radio" name="scope" value="selected"{% if scope != 'all' %} checked{% endif %}>
@@ -33,7 +33,7 @@
         </label>
         {% endfor %}
       </div>
-    </fieldset>
+    </div>
     <div class="field">
       <label for="destination">Маршрут назначения</label>
       <div class="select"><select id="destination" name="destination_id" required>

@@ -33,3 +33,9 @@
 [Копирование нескольких шаблонов между маршрутами](sessions/2026-12-10-bulk-copy-route-test-templates.md)
 
 [Удаление нескольких шаблонов с подтверждением](sessions/2026-12-10-bulk-delete-route-test-templates.md)
+
+[Выбор всех шаблонов перед удалением](sessions/2026-12-10-select-all-templates-for-deletion.md)
+
+[Актуальные макеты админки в Figma](sessions/2026-12-10-figma-admin-template-flows.md)
+
+[Проверка соответствия админки макетам](sessions/2026-12-10-web-admin-figma-parity.md)

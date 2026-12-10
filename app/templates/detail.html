@@ -24,7 +24,7 @@
     {% endif %}
   </dl>
 </section>
-<div class="exchange{% if row.is_test %} exchange--test{% endif %}">
+<div class="exchange">
   <div class="exchange-column">
     {{ code_card('Входящие заголовки', pairs=row.request_headers) }}
     {% if row.forwarded_headers is not none %}{{ code_card('Исходящие заголовки', pairs=row.forwarded_headers) }}{% endif %}
